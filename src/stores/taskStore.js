@@ -212,6 +212,9 @@ export const useTaskStore = defineStore('task', () => {
       previous?.campaign_id === incoming.campaign_id && previous?.mode === incoming.mode
     incoming.counts = counts && incoming.stats_confirmed === true
       ? { ...counts } : (sameCampaign ? previous?.counts ?? null : null)
+    incoming.unresolved = incoming.stats_confirmed === true
+      ? (incoming.unresolved ?? null)
+      : (sameCampaign ? previous?.unresolved ?? null : null)
     return incoming
   }
 

@@ -42,6 +42,7 @@
               :progress="taskProgressMap[task.name]"
               :task-runtime-status="taskRuntimeStatus[task.name]"
               :stop-operation="taskStopOperationMap[task.name]"
+              :active-task-names="activeTaskNames"
               @update:is-remote="(val) => updateIsRemote(task._id, val)"
               @start="openStartModal(task)"
               @update="openUpdateModal(task)"
@@ -274,6 +275,11 @@ let disposed = false;
 const taskIsEmpty = computed(() => tasks.value.length === 0);
 const priorityTasks = computed(() => (tasks.value || []).filter((t) => t.taskType === "priority"));
 const otherTasks = computed(() => (tasks.value || []).filter((t) => t.taskType !== "priority"));
+const activeTaskNames = computed(() =>
+  tasksLoaded.value
+    ? (tasks.value || []).filter((t) => t.status !== 'deactive').map((t) => t.name)
+    : null
+);
 const otherTasksConcurrency = computed(() => summarizeTaskConcurrency(otherTasks.value));
 const otherTasksCollapseTitle = computed(() =>
   `普通 / Super 任务（普通并发: ${otherTasksConcurrency.value.regular.expression} | Super并发: ${otherTasksConcurrency.value.super.expression}）`

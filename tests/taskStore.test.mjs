@@ -645,13 +645,15 @@ test('metadata read errors keep the last campaign; new campaigns never reuse old
   store.updateProgress(campaignProgress());
   store.updateProgressError(failure({ updated_at: 101, priority_campaign: campaign({ updated_at: 101,
     campaign_id: null, status: null, current_round: null, stats_confirmed: false, counts: null,
-    last_error: 'registry timeout' }) }));
+    unresolved: null, last_error: 'registry timeout' }) }));
   assert.equal(store.taskProgressMap.alpha.priority_campaign.campaign_id, 'campaign-a');
   assert.equal(store.taskProgressMap.alpha.priority_campaign.status, 'blocked');
   assert.equal(store.taskProgressMap.alpha.priority_campaign.current_round, 1);
+  assert.equal(store.taskProgressMap.alpha.priority_campaign.unresolved, 60);
   store.updateProgressError(failure({ updated_at: 102, priority_campaign: campaign({ updated_at: 102,
-    campaign_id: 'campaign-b', stats_confirmed: false, counts: null, last_error: 'ledger unready' }) }));
+    campaign_id: 'campaign-b', stats_confirmed: false, counts: null, unresolved: null, last_error: 'ledger unready' }) }));
   assert.equal(store.taskProgressMap.alpha.priority_campaign.counts, null);
+  assert.equal(store.taskProgressMap.alpha.priority_campaign.unresolved, null);
 });
 
 test('source changes and same-name replacements cannot reuse campaign metadata', () => {

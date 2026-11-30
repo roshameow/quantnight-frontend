@@ -230,9 +230,12 @@ test('root pool SSR shows independent distribution, origins and more than 180 en
   assert.match(html, /待槽位 1/);
   assert.match(html, /每 Root 上限：3 轮 × 60 次\/轮（累计 180）/);
   assert.match(html, /待完成项：190/);
-  const { main, details } = sections(html);
-  assert.match(main, /Σ 240|Roots 4|regular-a/);
-  assert.doesNotMatch(main, /待槽位|待完成项|UNKNOWN/);
+  const { main, sources, details } = sections(html);
+  assert.match(main, /Σ 240|Roots 4/);
+  assert.match(plainText(main), /Roots 4 R0 0 \/ R1 1 \/ R2 2 \/ R3 1 · 完成 1 \/ 阻塞 0/);
+  assert.doesNotMatch(main, /regular-a|待槽位|待完成项|UNKNOWN/);
+  assert.match(sources, /<summary>来源分布（1 个）<\/summary>/);
+  assert.match(sources, /regular-a/);
   assert.match(details, /待槽位 1/);
   assert.doesNotMatch(html, /Round|Σ\s*240\s*\/\s*180/);
 });
@@ -263,7 +266,13 @@ function sections(html) {
   assert.ok(match, 'real card exposes an accessible details disclosure');
   assert.doesNotMatch(match[1], /\bopen(?:\s|=|$)/, 'details are closed by default');
   assert.match(match[2], /<summary>更多详情<\/summary>/);
-  return { main: html.replace(match[0], ''), details: match[2] };
+  const sourcesMatch = html.match(/<details\b([^>]*\bclass="more-sources"[^>]*)>([\s\S]*?)<\/details>/);
+  if (sourcesMatch) {
+    assert.doesNotMatch(sourcesMatch[1], /\bopen(?:\s|=|$)/, 'more-sources is closed by default');
+  }
+  const withoutDetails = html.replace(match[0], '');
+  const main = sourcesMatch ? withoutDetails.replace(sourcesMatch[0], '') : withoutDetails;
+  return { main, sources: sourcesMatch ? sourcesMatch[2] : '', details: match[2] };
 }
 
 test('per-root switch remains selectable and reflects Priority host, not source execution', async () => {
@@ -303,11 +312,12 @@ test('pending/processing totals are not UNKNOWN and all-zero secondary counters 
       waiting_slots: 0, completed: 0, blocked: 0, unresolved: 60,
       counts: { total: 60, success: 0, error: 0, priority_total: 60, priority_success: 0, priority_error: 0 } });
     const html = await render({ task, progress: { stale: false, priority_campaign: saved } });
-    const { main, details } = sections(html);
-    for (const value of [/✓ 0/, /✗ 0/, /Σ 60/, /Roots 4/, /R0 0 \/\s*R1 4/, /R2 0/, /R3 0/, /regular-a/]) {
+    const { main, sources, details } = sections(html);
+    for (const value of [/✓ 0/, /✗ 0/, /Σ 60/, /Roots 4/, /R0 0 \/\s*R1 4/, /R2 0/, /R3 0/]) {
       assert.match(main, value);
     }
-    assert.doesNotMatch(main, /待规划|待反馈|待槽位|已完成|阻塞roots|无池全局预算|冻结配置|source_remote|待完成项|UNKNOWN|不是失败|awaiting_consumer/);
+    assert.doesNotMatch(main, /regular-a|待规划|待反馈|待槽位|已完成|阻塞roots|无池全局预算|冻结配置|source_remote|待完成项|UNKNOWN|不是失败|awaiting_consumer/);
+    assert.match(sources, /regular-a/);
     for (const value of [/待规划 0/, /待反馈 0/, /待槽位 0/, /已完成 0/, /阻塞 0/,
       /每 Root 上限：3 轮 × 60 次\/轮（累计 180）/, /待完成项：60/]) assert.match(details, value);
     assert.doesNotMatch(html, /未完成\/UNKNOWN|不是失败/);
@@ -389,14 +399,14 @@ test('routine explanations never suppress an actual blocker, UNKNOWN state or un
 test('R0 comes from stage zero immediately before R1/R2/R3 with no duplicate planning main text', async () => {
   const saved = poolEvent({ root_count: 118, status: 'waiting', reason: null,
     stage_distribution: { '0': 29, '1': 89, '2': 0, '3': 0 } });
-  const { main, details } = sections(await render({ task,
+  const { main, sources, details } = sections(await render({ task,
     progress: { stale: false, priority_campaign: saved } }));
   assert.match(main, /Roots 118/);
   assert.match(main, /R0 29 \/\s*R1 89 \/\s*R2 0 \/\s*R3 0/);
   assert.match(main, /Σ 240/);
   assert.match(main, /✓ 50/);
-  assert.match(main, /regular-a/);
-  assert.doesNotMatch(main, /待规划|阶段分布|未完成/);
+  assert.doesNotMatch(main, /regular-a|待规划|阶段分布|未完成/);
+  assert.match(sources, /regular-a/);
   assert.match(details, /待规划 29/);
 });
 
@@ -411,17 +421,19 @@ const groupedEvent = (extra = {}) => poolEvent({ status: 'active', reason: null,
   source_tasks: ['glb_spread', 'asi_revision'], source_summaries: sourceSummaries, ...extra });
 const plainText = html => html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 
-test('two real source groups show their own Roots and R0–R3, not duplicated global counts', async () => {
+test('two real source groups show overall Roots and R0–R3 on face and fold per-source rows', async () => {
   const saved = groupedEvent();
-  const { main, details } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
+  const { main, sources, details } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
   const text = plainText(main);
-  assert.match(text, /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
-  assert.match(text, /asi_revision · Roots 26 R0 7 \/ R1 3 \/ R2 8 \/ R3 8/);
-  assert.equal((text.match(/Roots/g) || []).length, 2);
-  assert.doesNotMatch(text, /Roots 144|R0 36|来源：|待规划|来源分组待刷新/);
+  const sourcesText = plainText(sources);
+  assert.match(text, /Roots 144 R0 36 \/ R1 92 \/ R2 8 \/ R3 8 · 完成 1 \/ 阻塞 0/);
+  assert.doesNotMatch(text, /glb_spread|asi_revision|来源：|待规划|来源分组待刷新/);
+  assert.match(sourcesText, /来源分布（2 个）/);
+  assert.match(sourcesText, /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
+  assert.match(sourcesText, /asi_revision · Roots 26 R0 7 \/ R1 3 \/ R2 8 \/ R3 8/);
   assert.match(text, /Σ 240/);
   assert.match(text, /✓ 50/);
-  assert.match(plainText(details), /总计：144 Roots（R0 36/);
+  assert.doesNotMatch(plainText(details), /总计：144 Roots/);
   assert.match(plainText(details), /来源主机：glb_spread（本地）/);
   assert.match(plainText(details), /来源主机：asi_revision（远程）/);
   assert.doesNotMatch(text, /来源主机：/);
@@ -432,48 +444,54 @@ test('two real source groups show their own Roots and R0–R3, not duplicated gl
   assert.deepEqual(groups.map(group => group.source_remote), [false, true]);
 });
 
-test('single-source old metadata uses global distribution once without redundant origin/global lines', async () => {
+test('single-source old metadata uses global distribution once inside sources disclosure', async () => {
   const saved = poolEvent({ source_tasks: ['glb_spread'], root_count: 118,
     stage_distribution: { '0': 29, '1': 89, '2': 0, '3': 0 } });
-  const { main } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
+  const { main, sources } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
   const text = plainText(main);
-  assert.match(text, /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
-  assert.equal((text.match(/glb_spread/g) || []).length, 1);
-  assert.equal((text.match(/Roots/g) || []).length, 1);
-  assert.doesNotMatch(text, /来源：|待规划/);
+  const sourcesText = plainText(sources);
+  assert.match(text, /Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
+  assert.doesNotMatch(text, /glb_spread|来源：|待规划/);
+  assert.match(sourcesText, /来源分布（1 个）/);
+  assert.match(sourcesText, /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
+  assert.equal((sourcesText.match(/glb_spread/g) || []).length, 1);
   assert.equal(card.prioritySourceGroups(saved)[0].source_remote, null); // never assume Priority host
 });
 
 test('single-source metadata displays completed and blocked counts clearly on main card face', async () => {
   const saved = poolEvent({ source_tasks: ['glb_spread'], root_count: 53,
     stage_distribution: { '0': 0, '1': 10, '2': 38, '3': 3 }, completed: 2, blocked: 51 });
-  const { main } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
-  const text = plainText(main);
-  assert.match(text, /glb_spread · Roots 53 R0 0 \/ R1 10 \/ R2 38 \/ R3 3 · 完成 2 \/ 阻塞 51/);
+  const { main, sources } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
+  assert.match(plainText(main), /Roots 53 R0 0 \/ R1 10 \/ R2 38 \/ R3 3 · 完成 2 \/ 阻塞 51/);
+  assert.match(plainText(sources), /glb_spread · Roots 53 R0 0 \/ R1 10 \/ R2 38 \/ R3 3/);
 });
 
 test('single actual source summary overrides old global fallback and is never duplicated', async () => {
   const saved = groupedEvent({ source_tasks: ['glb_spread'], source_summaries: sourceSummaries.slice(0, 1),
     root_count: 118, stage_distribution: sourceSummaries[0].stage_distribution });
-  const { main } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
+  const { main, sources } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
   const text = plainText(main);
-  assert.match(text, /glb_spread · Roots 118 R0 29/);
-  assert.equal((text.match(/glb_spread/g) || []).length, 1);
-  assert.equal((text.match(/Roots/g) || []).length, 1);
-  assert.doesNotMatch(text, /来源：|来源分组待刷新/);
+  const sourcesText = plainText(sources);
+  assert.match(text, /Roots 118 R0 29/);
+  assert.doesNotMatch(text, /glb_spread|来源：|来源分组待刷新/);
+  assert.match(sourcesText, /glb_spread · Roots 118 R0 29/);
+  assert.equal((sourcesText.match(/glb_spread/g) || []).length, 1);
 });
 
 test('old multi-source metadata shows unknown group counts until updated, never assigns aggregate per source', async () => {
   for (const source_summaries of [undefined, null]) {
     const saved = groupedEvent({ source_summaries });
-    const { main, details } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
+    const { main, sources, details } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
     const text = plainText(main);
-    for (const name of ['glb_spread', 'asi_revision']) {
-      assert.match(text, new RegExp(`${name} · Roots — R0 — / R1 — / R2 — / R3 —`));
-    }
-    assert.doesNotMatch(text, /Roots 144|Roots 118|Roots 26|R0 36|来源：/);
+    const sourcesText = plainText(sources);
+    assert.match(text, /Roots 144 R0 36/);
     assert.match(text, /来源分组待刷新/);
-    assert.match(plainText(details), /总计：144 Roots（R0 36/);
+    assert.doesNotMatch(text, /glb_spread|asi_revision|来源：/);
+    for (const name of ['glb_spread', 'asi_revision']) {
+      assert.match(sourcesText, new RegExp(`${name} · Roots — R0 — / R1 — / R2 — / R3 —`));
+    }
+    assert.doesNotMatch(sourcesText, /Roots 144|Roots 118|Roots 26|R0 36|来源：/);
+    assert.doesNotMatch(plainText(details), /总计：144 Roots/);
     assert.match(text, /Σ 240/); // actual item counts are still confirmed
   }
 });
@@ -482,19 +500,20 @@ test('same source name local/remote groups remain distinct and are not rebound b
   const sameName = sourceSummaries.map(group => ({ ...group, source_task: 'same-source' }));
   for (const isRemote of [false, true]) {
     const saved = groupedEvent({ is_remote: isRemote, source_tasks: ['same-source'], source_summaries: sameName });
-    const { main } = sections(await render({ task: { ...task, isRemote },
+    const { main, sources } = sections(await render({ task: { ...task, isRemote },
       progress: { stale: false, priority_campaign: saved } }));
-    const text = plainText(main);
-    assert.match(text, /same-source（本地） · Roots 118 R0 29/);
-    assert.match(text, /same-source（远程） · Roots 26 R0 7/);
+    assert.doesNotMatch(plainText(main), /same-source/);
+    assert.match(plainText(sources), /same-source（本地） · Roots 118 R0 29/);
+    assert.match(plainText(sources), /same-source（远程） · Roots 26 R0 7/);
     assert.deepEqual(card.prioritySourceGroups(saved).map(group => group.root_count), [118, 26]);
   }
 });
 
 test('active source without a group is visibly unconfirmed, not assigned another group or the aggregate', async () => {
   const saved = groupedEvent({ source_tasks: ['glb_spread', 'asi_revision', 'new-source'] });
-  const { main } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
-  const text = plainText(main);
+  const { main, sources } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
+  const text = plainText(sources);
+  assert.match(plainText(main), /来源分组待刷新/);
   assert.match(text, /new-source · Roots — R0 —/);
   assert.doesNotMatch(text, /new-source · Roots (144|118|26)/);
 });
@@ -523,10 +542,11 @@ test('confirmed empty source summaries mean no roots, not fabricated uncertainty
   const saved = groupedEvent({ root_count: 0, source_summaries: [], status: 'waiting',
     stage_distribution: { '0': 0, '1': 0, '2': 0, '3': 0 }, reason: 'no_eligible_source_results',
     counts: { total: 0, success: 0, error: 0 }, unresolved: 0 });
-  const { main } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
+  const { main, sources } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
   const text = plainText(main);
+  assert.match(text, /Roots 0 R0 0 \/ R1 0 \/ R2 0 \/ R3 0/);
   for (const name of ['glb_spread', 'asi_revision']) {
-    assert.match(text, new RegExp(`${name} · Roots 0 R0 0 / R1 0 / R2 0 / R3 0`));
+    assert.match(plainText(sources), new RegExp(`${name} · Roots 0 R0 0 / R1 0 / R2 0 / R3 0`));
   }
   assert.doesNotMatch(text, /来源分组待刷新|UNKNOWN|待规划/);
 });
@@ -538,15 +558,16 @@ test('card labels configured/default scheduling weight compactly with tooltip, n
       const config = { rounds: { enabled: true }, filter_params: { sharpe_th: 1.8, fitness_th: 0.8, usage: 'check' },
         ...(priority === undefined ? {} : { priority }) };
       const savedTask = { ...task, status, mission_config: config };
-      const { main, details } = sections(await render({ task: savedTask,
+      const { main, sources, details } = sections(await render({ task: savedTask,
         progress: { stale: false, priority_campaign: groupedEvent() } }));
       const text = plainText(main);
       assert.match(text, new RegExp(`优先级 ${priority ?? 1}(?![\\d.])`));
       assert.equal((text.match(/优先级/g) || []).length, 1);
       assert.ok(main.includes(`title="${PRIORITY_SCHEDULING_HINT}"`));
-      assert.doesNotMatch(text, /筛选条件|Filter|Params|数值越大|不抢占|严格全局|跨机器保证/);
+      assert.doesNotMatch(text, /筛选条件|Filter|Params|数值越大|不抢占|严格全局|跨机器保证|glb_spread/);
+      assert.match(text, /Roots 144 R0 36 \/ R1 92 \/ R2 8 \/ R3 8/);
       assert.match(plainText(details), /筛选条件：Sharpe ≥ 1\.8 · Fitness ≥ 0\.8 · check/);
-      assert.match(text, /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
+      assert.match(plainText(sources), /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
     }
   }
 });
@@ -580,14 +601,16 @@ test('actual SFC SSR keeps paused in header and control line for active/blocked/
         stopConfirmedTaskId: 'id-a', stopConfirmedRemote: true, mission_config: { rounds: { enabled: rounds } } };
       const html = await render({ task: paused, taskRuntimeStatus: 'running',
         progress: { stale: false, success: 7, error: 2, total: 60, priority_campaign: payload } });
-      const { main, details } = (payload?.pool_id || payload?.root_count != null || rounds) ? sections(html) : { main: html, details: '' };
+      const { main, sources, details } = (payload?.pool_id || payload?.root_count != null || rounds) ? sections(html) : { main: html, sources: '', details: '' };
       const text = plainText(main);
       assert.match(text, /pipeline__priority\s*paused/); // actual header slot, not just helper
       assert.doesNotMatch(text, /任务状态：(active|blocked|running|等待root池状态确认)/);
       if (payload || rounds) assert.match(text, /研究状态：/);
       if (payload?.pool_id && payload.counts) {
-        assert.match(text, /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
-        assert.match(text, /asi_revision · Roots 26 R0 7 \/ R1 3 \/ R2 8 \/ R3 8/);
+        assert.match(text, /Roots 144 R0 36 \/ R1 92 \/ R2 8 \/ R3 8/);
+        assert.doesNotMatch(text, /glb_spread|asi_revision/);
+        assert.match(plainText(sources), /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
+        assert.match(plainText(sources), /asi_revision · Roots 26 R0 7 \/ R1 3 \/ R2 8 \/ R3 8/);
         assert.match(text, /✓ 50/);
         assert.match(text, /✗ 0/);
         assert.match(text, /Σ 240/);
@@ -664,12 +687,13 @@ test('real SFC SSR and late events keep stopping/unconfirmed above all research 
     for (const payload of [groupedEvent(), groupedEvent({ stale: true, last_error: 'registry timeout' }), null]) {
       const html = await render({ task: { ...task, status: 'running' }, stopOperation,
         taskRuntimeStatus: 'running', progress: { stale: false, priority_campaign: payload } });
-      const { main } = sections(html);
+      const { main, sources } = sections(html);
       assert.match(plainText(main), new RegExp(`pipeline__priority\\s*${label}`));
       assert.doesNotMatch(plainText(main), /pipeline__priority\s*(?:paused|active)/);
       if (payload?.counts) {
         assert.match(plainText(main), /✓ 50.*✗ 0.*Σ 240/);
-        assert.match(plainText(main), /glb_spread · Roots 118 R0 29/);
+        assert.match(plainText(main), /Roots 144 R0 36/);
+        assert.match(plainText(sources), /glb_spread · Roots 118 R0 29/);
       }
     }
     const { hooks, state } = await setupCard({ task: { ...task, status: 'paused' }, stopOperation,
@@ -739,12 +763,13 @@ test('actual Priority SFC receives structured consumer diagnostics and displays 
   ]) {
     const html = await render({ task: current, taskRuntimeStatus: runtime,
       progress: { stale: false, priority_campaign: groupedEvent() } });
-    const { main } = sections(html); const text = plainText(main);
+    const { main, sources } = sections(html); const text = plainText(main);
     assert.ok(text.includes(`进程检查：${expected}`)); assert.ok(text.includes(reason));
     if (runtime?.stage) assert.ok(text.includes(`[${runtime.stage}]`));
     assert.match(text, /研究状态：active/);
     assert.match(text, /✓ 50.*✗ 0.*Σ 240/);
-    assert.match(text, /glb_spread · Roots 118/);
+    assert.match(text, /Roots 144 R0 36/);
+    assert.match(plainText(sources), /glb_spread · Roots 118/);
     assert.doesNotMatch(text, /进程检查：(unknown|未知|运行状态未确认)/i);
   }
   const idleHtml = await render({ task: current, taskRuntimeStatus: null,
@@ -842,5 +867,116 @@ test('v4 R3 actual Priority card retains details but fences known remote-only mu
     for (const label of ['启动', '更新', '停止', '删除']) assert.equal(byLabel(label)[1].includes('disabled'), controlSource === 'remote_only');
     assert.doesNotMatch(html.replace(/<[^>]*>/g, ''), /本控端登记|执行端可为本地或远程|登记来源未提供/);
     if (controlSource === 'remote_only') assert.match(html.replace(/<[^>]*>/g, ''), /仅远端登记/);
+  }
+});
+
+test('all per-source rows fold inside more-sources with aggregate Roots and R0–R3 on card face', async () => {
+  const saved = poolEvent({
+    root_count: 11,
+    stage_distribution: { '0': 0, '1': 3, '2': 0, '3': 0 },
+    completed: 8,
+    blocked: 0,
+    source_summaries: [
+      { source_task: 'asi_ppa_atom_wave14_robust_tier1_20261125', source_remote: false, root_count: 1, stage_distribution: { '0': 0, '1': 0, '2': 0, '3': 0 } },
+      { source_task: 'submitted_to_twn_20261114', source_remote: false, root_count: 7, stage_distribution: { '0': 0, '1': 0, '2': 0, '3': 0 } },
+      { source_task: 'submitted_to_kor_20261130', source_remote: false, root_count: 3, stage_distribution: { '0': 0, '1': 3, '2': 0, '3': 0 } },
+    ],
+    source_tasks: [
+      'asi_ppa_atom_wave14_robust_tier1_20261125',
+      'submitted_to_kor_20261130',
+      'submitted_to_twn_20261114',
+      'hist_alpha_a',
+      'hist_alpha_b',
+      'hist_alpha_c',
+      'hist_alpha_d',
+    ],
+  });
+  const html = await render({ task, progress: { stale: false, priority_campaign: saved } });
+  const { main, sources } = sections(html);
+  const mainText = plainText(main);
+  const sourcesText = plainText(sources);
+  assert.match(mainText, /Roots 11 R0 0 \/ R1 3 \/ R2 0 \/ R3 0 · 完成 8 \/ 阻塞 0/);
+  assert.match(sources, /<summary>来源分布（7 个）<\/summary>/);
+  for (const name of ['asi_ppa_atom_wave14_robust_tier1_20261125', 'submitted_to_kor_20261130', 'submitted_to_twn_20261114', 'hist_alpha_a', 'hist_alpha_b', 'hist_alpha_c', 'hist_alpha_d']) {
+    assert.ok(!mainText.includes(name), `${name} must not leak onto card face`);
+  }
+  const korIndex = sourcesText.indexOf('submitted_to_kor_20261130');
+  const wave14Index = sourcesText.indexOf('asi_ppa_atom_wave14_robust_tier1_20261125');
+  const twnIndex = sourcesText.indexOf('submitted_to_twn_20261114');
+  assert.ok(korIndex >= 0 && wave14Index > korIndex && twnIndex > korIndex, 'in-flight source appears first inside disclosure');
+  for (const name of ['hist_alpha_a', 'hist_alpha_b', 'hist_alpha_c', 'hist_alpha_d']) {
+    assert.match(sourcesText, new RegExp(`${name} · Roots — R0 — / R1 — / R2 — / R3 —`));
+  }
+});
+
+test('activeTaskNames excludes deleted/deactive tasks from source list and details without mutating pool totals', async () => {
+  const saved = poolEvent({
+    root_count: 11,
+    stage_distribution: { '0': 0, '1': 3, '2': 0, '3': 0 },
+    completed: 8,
+    blocked: 0,
+    source_summaries: [
+      { source_task: 'asi_ppa_atom_wave14_robust_tier1_20261125', source_remote: false, root_count: 1, stage_distribution: { '0': 0, '1': 0, '2': 0, '3': 0 } },
+      { source_task: 'submitted_to_twn_20261114', source_remote: false, root_count: 7, stage_distribution: { '0': 0, '1': 0, '2': 0, '3': 0 } },
+      { source_task: 'submitted_to_kor_20261130', source_remote: false, root_count: 3, stage_distribution: { '0': 0, '1': 3, '2': 0, '3': 0 } },
+    ],
+    source_tasks: [
+      'asi_ppa_atom_wave14_robust_tier1_20261125',
+      'submitted_to_kor_20261130',
+      'submitted_to_twn_20261114',
+      'hist_deleted_a',
+    ],
+  });
+  const html = await render({ task, activeTaskNames: ['submitted_to_kor_20261130'], progress: { stale: false, priority_campaign: saved } });
+  const { main, sources, details } = sections(html);
+  assert.match(plainText(main), /Roots 11 R0 0 \/ R1 3 \/ R2 0 \/ R3 0 · 完成 8 \/ 阻塞 0/);
+  assert.match(sources, /<summary>来源分布（1 个）<\/summary>/);
+  assert.match(plainText(sources), /submitted_to_kor_20261130 · Roots 3/);
+  assert.match(plainText(details), /来源主机：submitted_to_kor_20261130（本地）/);
+  for (const deletedName of ['asi_ppa_atom_wave14_robust_tier1_20261125', 'submitted_to_twn_20261114', 'hist_deleted_a']) {
+    assert.ok(!html.includes(deletedName), `${deletedName} must be filtered out`);
+  }
+
+  const allDeletedHtml = await render({ task, activeTaskNames: ['unrelated_task'], progress: { stale: false, priority_campaign: saved } });
+  const allDeleted = sections(allDeletedHtml);
+  assert.equal(allDeleted.sources, '');
+  assert.match(plainText(allDeleted.main), /Roots 11 R0 0 \/ R1 3 \/ R2 0 \/ R3 0/);
+  assert.match(plainText(allDeleted.main), /来源：自动跟踪活跃任务/);
+
+  const multiLegacy = groupedEvent({ source_summaries: null });
+  const filteredGroups = card.prioritySourceGroups(multiLegacy, null, ['glb_spread']);
+  assert.equal(filteredGroups.length, 1);
+  assert.equal(filteredGroups[0].source_task, 'glb_spread');
+  assert.equal(filteredGroups[0].root_count, null, 'never assign multi-source aggregate to single surviving active source');
+});
+
+test('two-phase unconfirmed pool update retains previous unresolved without flickering; new identity resets it', async () => {
+  const confirmed = poolEvent({ updated_at: 100, status: 'completed', unresolved: 0,
+    counts: { total: 240, success: 240, error: 0 } });
+  const preliminary = poolEvent({ updated_at: 101, status: 'completed', data_source: 'unconfirmed',
+    stats_confirmed: false, counts: null, unresolved: null, stale: true });
+  const mergedCompleted = mergePriorityRuntime(preliminary, confirmed);
+  assert.equal(mergedCompleted.unresolved, 0);
+  assert.deepEqual(mergedCompleted.counts, { total: 240, success: 240, error: 0 });
+  assert.equal(card.priorityDisplayStatus(mergedCompleted, true, 'running'), 'completed');
+
+  const { hooks, state } = await setupCard({
+    task: { ...task, status: 'running' },
+    progress: { stale: false, priority_campaign: poolEvent({ updated_at: 100, unresolved: 32686 }) },
+  });
+  try {
+    await hooks.mount();
+    assert.equal(state.runtime.value.unresolved, 32686);
+    hooks.handler({ payload: poolEvent({ updated_at: 101, data_source: 'unconfirmed',
+      stats_confirmed: false, counts: null, unresolved: null, stale: true }) });
+    assert.equal(state.runtime.value.unresolved, 32686);
+    assert.equal(state.displayProgress.value.total, 240);
+  } finally { hooks.unmount(); }
+
+  for (const override of [{ pool_id: 'pool-b' }, { campaign_id: 'campaign-b' }, { task_id: 'id-b' }, { is_remote: false }]) {
+    const reset = mergePriorityRuntime(poolEvent({ updated_at: 102, data_source: 'unconfirmed',
+      stats_confirmed: false, counts: null, unresolved: null, ...override }), confirmed);
+    assert.equal(reset.unresolved, null);
+    assert.equal(reset.counts, null);
   }
 });

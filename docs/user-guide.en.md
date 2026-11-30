@@ -30,7 +30,7 @@ The main page lists all active tasks, grouped into **Regular / Super Tasks** and
   - **Actions**: `查看` (opens the details modal), `生成list`, `发送到远程`, `启动`, `暂停`, and `删除` (archives the task while preserving results and receipts).
 
 - **Priority Task Cards**:
-  - **Sources & Root Pool**: Groups root counts, stage distributions (`R0 / R1 / R2 / R3`), and `完成 / 阻塞` counts by source task. The footer shows the `本地/远程` switch, auth profile, and `优先级` tag (hover for scheduling rules).
+  - **Sources & Root Pool**: Always displays overall `Roots` counts, stage distributions (`R0 / R1 / R2 / R3`), and `完成 / 阻塞` counts on the card face. All per-source breakdowns fold by default into `来源分布（N 个）` (in-flight first), and deleted/archived tasks are automatically excluded from the source list. The footer shows the `本地/远程` switch, auth profile, and `优先级` tag (hover for scheduling rules).
   - **Collapsible Details**: Secondary pool counters (`待规划 / 待反馈 / 待槽位`, `待完成项`), source execution hosts, per-root round budgets, and filter criteria are grouped inside the `更多详情` disclosure.
   - **Configuration Help**: In the `添加Priority任务`, start, and update modals, parameter documentation is collapsed under `配置参数说明`.
 

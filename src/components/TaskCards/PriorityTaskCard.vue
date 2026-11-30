@@ -58,33 +58,31 @@
     </div>
     <div v-if="roundEnabled || runtime" style="font-size: 12px; margin-top: 4px">
       <template v-if="!legacyRuntime">
-        <template v-if="sourceGroups.length">
-          <div v-for="group in sourceGroups" :key="group.key" class="source-group">
-            <div>{{ group.source_task }}<template v-if="group.distinguishHost">（{{ group.source_remote ? '远程' : '本地' }}）</template> · Roots {{ group.root_count ?? '—' }}</div>
-            <div class="source-stages">
-              R0 {{ group.stage_distribution ? (group.stage_distribution['0'] ?? 0) : '—' }} /
-              R1 {{ group.stage_distribution ? (group.stage_distribution['1'] ?? 0) : '—' }} /
-              R2 {{ group.stage_distribution ? (group.stage_distribution['2'] ?? 0) : '—' }} /
-              R3 {{ group.stage_distribution ? (group.stage_distribution['3'] ?? 0) : '—' }}<template v-if="sourceGroups.length === 1 && runtime && (runtime.completed != null || runtime.blocked != null)"> · 完成 {{ runtime.completed ?? 0 }} / 阻塞 {{ runtime.blocked ?? 0 }}</template>
+        <div class="source-group">
+          <div>Roots {{ runtime?.root_count ?? '—' }}</div>
+          <div class="source-stages">
+            R0 {{ runtime?.stage_distribution ? (runtime.stage_distribution['0'] ?? 0) : '—' }} /
+            R1 {{ runtime?.stage_distribution ? (runtime.stage_distribution['1'] ?? 0) : '—' }} /
+            R2 {{ runtime?.stage_distribution ? (runtime.stage_distribution['2'] ?? 0) : '—' }} /
+            R3 {{ runtime?.stage_distribution ? (runtime.stage_distribution['3'] ?? 0) : '—' }}<template v-if="runtime && (runtime.completed != null || runtime.blocked != null)"> · 完成 {{ runtime.completed ?? 0 }} / 阻塞 {{ runtime.blocked ?? 0 }}</template>
+          </div>
+        </div>
+        <details v-if="orderedSourceGroups.length" class="more-sources">
+          <summary>来源分布（{{ orderedSourceGroups.length }} 个）</summary>
+          <div class="more-sources-body">
+            <div v-for="group in orderedSourceGroups" :key="group.key" class="source-group">
+              <div>{{ group.source_task }}<template v-if="group.distinguishHost">（{{ group.source_remote ? '远程' : '本地' }}）</template> · Roots {{ group.root_count ?? '—' }}</div>
+              <div class="source-stages">
+                R0 {{ group.stage_distribution ? (group.stage_distribution['0'] ?? 0) : '—' }} /
+                R1 {{ group.stage_distribution ? (group.stage_distribution['1'] ?? 0) : '—' }} /
+                R2 {{ group.stage_distribution ? (group.stage_distribution['2'] ?? 0) : '—' }} /
+                R3 {{ group.stage_distribution ? (group.stage_distribution['3'] ?? 0) : '—' }}
+              </div>
             </div>
           </div>
-          <div v-if="sourceGroups.length > 1 && runtime && (runtime.completed != null || runtime.blocked != null)" class="card-line">
-            完成 {{ runtime.completed ?? 0 }} · 阻塞 {{ runtime.blocked ?? 0 }}
-          </div>
-          <div v-if="sourceGroupsUnconfirmed" class="card-line"><n-text type="warning">来源分组待刷新</n-text></div>
-        </template>
-        <template v-else>
-          <div class="source-group">
-            <div>Roots {{ runtime?.root_count ?? '—' }}</div>
-            <div class="source-stages">
-              R0 {{ runtime?.stage_distribution ? (runtime.stage_distribution['0'] ?? 0) : '—' }} /
-              R1 {{ runtime?.stage_distribution ? (runtime.stage_distribution['1'] ?? 0) : '—' }} /
-              R2 {{ runtime?.stage_distribution ? (runtime.stage_distribution['2'] ?? 0) : '—' }} /
-              R3 {{ runtime?.stage_distribution ? (runtime.stage_distribution['3'] ?? 0) : '—' }}<template v-if="runtime && (runtime.completed != null || runtime.blocked != null)"> · 完成 {{ runtime.completed ?? 0 }} / 阻塞 {{ runtime.blocked ?? 0 }}</template>
-            </div>
-          </div>
-          <div class="card-line">来源：{{ sourceNames }}</div>
-        </template>
+        </details>
+        <div v-else class="card-line">来源：{{ sourceNames }}</div>
+        <div v-if="sourceGroupsUnconfirmed" class="card-line"><n-text type="warning">来源分组待刷新</n-text></div>
       </template>
       <template v-else>
         <n-text type="warning">旧版记录（只读）</n-text>
@@ -99,12 +97,6 @@
         <summary>更多详情</summary>
         <div class="details-body">
           <div v-if="hasPoolMetrics" class="detail-section">
-            <div v-if="sourceGroups.length > 1 && runtime?.root_count != null">
-              总计：{{ runtime.root_count }} Roots（R0 {{ runtime?.stage_distribution ? (runtime.stage_distribution['0'] ?? 0) : 0 }} /
-              R1 {{ runtime?.stage_distribution?.['1'] ?? 0 }} /
-              R2 {{ runtime?.stage_distribution?.['2'] ?? 0 }} /
-              R3 {{ runtime?.stage_distribution?.['3'] ?? 0 }}）
-            </div>
             <div v-if="runtime?.stage_distribution || runtime?.waiting_feedback != null || runtime?.waiting_slots != null">
               待规划 {{ runtime?.stage_distribution?.['0'] ?? 0 }} · 待反馈 {{ runtime?.waiting_feedback ?? 0 }} · 待槽位 {{ runtime?.waiting_slots ?? 0 }}
             </div>
@@ -193,28 +185,34 @@ export function mergePriorityRuntime(event, previous) {
   const same = sameIdentity && previous?.pool_id === incoming.pool_id &&
     previous?.campaign_id === incoming.campaign_id && previous?.mode === incoming.mode;
   const counts = incoming.stats_confirmed ? incoming.counts : (same ? previous?.counts : null);
-  return { ...incoming, counts: counts ?? null };
+  const unresolved = incoming.stats_confirmed ? incoming.unresolved : (same ? previous?.unresolved : null);
+  return { ...incoming, counts: counts ?? null, unresolved: unresolved ?? null };
 }
 
 // Groups belong to source task + logical source target, not the Priority host.
 // Old single-source metadata can use the aggregate; never copy it to multiple sources.
-export function prioritySourceGroups(runtime, configuredSources) {
+export function prioritySourceGroups(runtime, configuredSources, activeTaskNames = null) {
   const names = [...new Set(runtime?.source_tasks?.length ? runtime.source_tasks
     : (Array.isArray(configuredSources) ? configuredSources : []))];
   const summaries = runtime?.source_summaries;
-  const groups = Array.isArray(summaries) ? summaries.map(group => ({ ...group })) : [];
+  const activeSet = Array.isArray(activeTaskNames) ? new Set(activeTaskNames) : null;
+  let groups = Array.isArray(summaries) ? summaries.map(group => ({ ...group })) : [];
   if (!groups.length) {
     const singleFallback = names.length === 1 && summaries == null;
     const emptyPool = Array.isArray(summaries) && runtime?.root_count === 0;
-    return names.map(source_task => ({ key: source_task, source_task, source_remote: null,
+    groups = names.map(source_task => ({ key: source_task, source_task, source_remote: null,
       root_count: emptyPool ? 0 : singleFallback ? runtime?.root_count : null,
       stage_distribution: emptyPool ? { '0': 0, '1': 0, '2': 0, '3': 0 }
         : singleFallback ? runtime?.stage_distribution : null }));
-  }
-  for (const source_task of names) {
-    if (!groups.some(group => group.source_task === source_task)) {
-      groups.push({ source_task, source_remote: null, root_count: null, stage_distribution: null });
+  } else {
+    for (const source_task of names) {
+      if (!groups.some(group => group.source_task === source_task)) {
+        groups.push({ source_task, source_remote: null, root_count: null, stage_distribution: null });
+      }
     }
+  }
+  if (activeSet) {
+    groups = groups.filter(group => activeSet.has(group.source_task));
   }
   return groups.map(group => ({ ...group, key: JSON.stringify([group.source_task, group.source_remote]),
     distinguishHost: groups.filter(other => other.source_task === group.source_task).length > 1 }));
@@ -311,6 +309,10 @@ const props = defineProps({
     type: Object,
     default: null,
   },
+  activeTaskNames: {
+    type: Array,
+    default: null,
+  },
 });
 
 defineEmits(['view', 'update:isRemote', 'start', 'update', 'pause', 'delete']);
@@ -327,9 +329,23 @@ watch(() => props.progress?.priority_campaign, (payload) => {
 const legacyRuntime = computed(() => runtime.value?.mode === 'legacy' || (!runtime.value?.pool_id && !!runtime.value?.campaign_id));
 const sourceNames = computed(() => {
   const names = runtime.value?.source_tasks?.length ? runtime.value.source_tasks : priorityConfig.value?.source_tasks;
-  return Array.isArray(names) && names.length ? names.join(', ') : '自动跟踪活跃任务';
+  if (!Array.isArray(names) || !names.length) return '自动跟踪活跃任务';
+  const activeSet = Array.isArray(props.activeTaskNames) ? new Set(props.activeTaskNames) : null;
+  const filtered = activeSet ? names.filter(name => activeSet.has(name)) : names;
+  return filtered.length ? filtered.join(', ') : '自动跟踪活跃任务';
 });
-const sourceGroups = computed(() => prioritySourceGroups(runtime.value, priorityConfig.value?.source_tasks));
+const sourceGroups = computed(() =>
+  prioritySourceGroups(runtime.value, priorityConfig.value?.source_tasks, props.activeTaskNames)
+);
+const hasInFlightRoots = (group) => {
+  const dist = group?.stage_distribution;
+  if (!dist) return false;
+  return ['0', '1', '2', '3'].some((stage) => (dist[stage] ?? 0) > 0);
+};
+const orderedSourceGroups = computed(() => {
+  const rank = (group) => (hasInFlightRoots(group) ? 0 : group.root_count != null ? 1 : 2);
+  return [...sourceGroups.value].sort((a, b) => rank(a) - rank(b));
+});
 const sourceGroupsUnconfirmed = computed(() => sourceGroups.value.length > 0 &&
   sourceGroups.value.some(group => group.root_count == null));
 const runtimeWarning = computed(() => priorityRuntimeWarning(runtime.value));
@@ -474,6 +490,20 @@ const getStatusType = priorityStatusType;
 .source-stages {
   color: #666;
   font-size: 11.5px;
+}
+.more-sources {
+  margin-top: 4px;
+  color: #666;
+}
+.more-sources > summary {
+  cursor: pointer;
+}
+.more-sources-body {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid #f0e6d2;
+  max-height: 220px;
+  overflow-y: auto;
 }
 .diagnostic-body {
   margin-top: 4px;

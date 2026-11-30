@@ -642,6 +642,124 @@ fn apply_root_summary(runtime: &mut PriorityRuntime, summary: &Document) -> Resu
     Ok(())
 }
 
+fn resolve_deleted_source_names(
+    local_docs: &[Document],
+    remote_docs: &[Document],
+) -> std::collections::HashSet<String> {
+    let mut local_state: HashMap<String, bool> = HashMap::new();
+    for doc in local_docs {
+        let Ok(name) = doc.get_str("name") else {
+            continue;
+        };
+        let active = doc.get_str("status").ok() != Some("deactive");
+        local_state
+            .entry(name.to_owned())
+            .and_modify(|seen_active| *seen_active |= active)
+            .or_insert(active);
+    }
+    let mut remote_state: HashMap<String, bool> = HashMap::new();
+    for doc in remote_docs {
+        let Ok(name) = doc.get_str("name") else {
+            continue;
+        };
+        if local_state.contains_key(name) {
+            continue;
+        }
+        let active = doc.get_str("status").ok() != Some("deactive");
+        remote_state
+            .entry(name.to_owned())
+            .and_modify(|seen_active| *seen_active |= active)
+            .or_insert(active);
+    }
+    local_state
+        .into_iter()
+        .chain(remote_state)
+        .filter_map(|(name, active)| (!active).then_some(name))
+        .collect()
+}
+
+fn prune_deleted_priority_sources(
+    runtime: &mut PriorityRuntime,
+    deleted: &std::collections::HashSet<String>,
+) {
+    if deleted.is_empty() {
+        return;
+    }
+    runtime.source_tasks.retain(|name| !deleted.contains(name));
+    if let Some(summaries) = runtime.source_summaries.as_mut() {
+        summaries.retain(|group| !deleted.contains(&group.source_task));
+    }
+}
+
+async fn query_task_statuses_by_names(
+    client: &Client,
+    config: &AppConfig,
+    names: &[String],
+) -> Vec<Document> {
+    let collection = client
+        .database(&config.mongodb.databases.mission)
+        .collection::<Document>("tasks");
+    let options = FindOptions::builder()
+        .projection(doc! { "name": 1, "status": 1 })
+        .build();
+    let result: Result<Vec<Document>> = with_deadline(METADATA_TIMEOUT, async {
+        let cursor = collection
+            .find(doc! { "name": { "$in": names } }, options)
+            .await?;
+        Ok(cursor.try_collect().await?)
+    })
+    .await;
+    result.unwrap_or_default()
+}
+
+async fn lookup_deleted_source_tasks(
+    clients: &TaskRuntimeContext,
+    config: &AppConfig,
+    runtime: &PriorityRuntime,
+) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    for name in &runtime.source_tasks {
+        names.insert(name.clone());
+    }
+    if let Some(summaries) = runtime.source_summaries.as_ref() {
+        for group in summaries {
+            names.insert(group.source_task.clone());
+        }
+    }
+    if names.is_empty() {
+        return std::collections::HashSet::new();
+    }
+    let name_list: Vec<String> = names.into_iter().collect();
+    let local_docs = match clients.client(false).await {
+        Ok(local) => query_task_statuses_by_names(&local, config, &name_list).await,
+        Err(_) => Vec::new(),
+    };
+    let local_names: std::collections::HashSet<&str> = local_docs
+        .iter()
+        .filter_map(|doc| doc.get_str("name").ok())
+        .collect();
+    let remaining: Vec<String> = name_list
+        .iter()
+        .filter(|name| !local_names.contains(name.as_str()))
+        .cloned()
+        .collect();
+    let remote_needed = !remaining.is_empty()
+        && (runtime.is_remote
+            || runtime
+                .source_summaries
+                .as_ref()
+                .is_some_and(|groups| groups.iter().any(|group| group.source_remote)));
+    let remote_docs = if remote_needed {
+        match clients.client(true).await {
+            Ok(remote) => query_task_statuses_by_names(&remote, config, &remaining).await,
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    resolve_deleted_source_names(&local_docs, &remote_docs)
+}
+
 #[derive(Debug)]
 struct RootLedgerSelection {
     by_source: std::collections::BTreeMap<(bool, String), Vec<bson::oid::ObjectId>>,
@@ -836,12 +954,14 @@ async fn query_root_counts(
         observed.total += counts.total;
         observed.success += counts.success;
         observed.error += counts.error;
-        if !runtime.source_tasks.contains(&source) {
+        if runtime.source_summaries.is_none() && !runtime.source_tasks.contains(&source) {
             runtime.source_tasks.push(source);
         }
     }
-    runtime.source_tasks.sort();
-    runtime.source_tasks.dedup();
+    if runtime.source_summaries.is_none() {
+        runtime.source_tasks.sort();
+        runtime.source_tasks.dedup();
+    }
     let (counts, unresolved) = reserved_counts(selection.total, observed)?;
     runtime.unresolved = Some(unresolved);
     runtime.data_source = "root_ledger".into();
@@ -1175,10 +1295,23 @@ async fn emit_progress(
                     .await?;
                 if let Some(summary) = root_pool.as_ref() {
                     apply_root_summary(&mut runtime, summary)?;
+                    let deleted_sources = lookup_deleted_source_tasks(clients, config, &runtime).await;
+                    prune_deleted_priority_sources(&mut runtime, &deleted_sources);
                     let _ = app.emit("task-priority-runtime-update", &runtime);
-                    query_root_counts(clients, &client, &request.collection, config, &mut runtime)
-                        .await
-                        .map(Some)
+                    let counts = query_root_counts(
+                        clients,
+                        &client,
+                        &request.collection,
+                        config,
+                        &mut runtime,
+                    )
+                    .await?;
+                    if runtime.source_summaries.is_none() {
+                        let deleted_sources =
+                            lookup_deleted_source_tasks(clients, config, &runtime).await;
+                        prune_deleted_priority_sources(&mut runtime, &deleted_sources);
+                    }
+                    Ok(Some(counts))
                 } else if round_enabled(&task.registration) {
                     missing_root_pool(&mut runtime, &task.registration).map(Some)
                 } else {
@@ -3255,5 +3388,80 @@ mod tests {
             rows[0].1,
             serde_json::json!({"scope":"remote","error":"original query failure","updated_at":at})
         );
+    }
+
+    #[test]
+    fn deleted_source_task_resolution_follows_local_precedence_and_handles_recreated_tasks() {
+        let local = vec![
+            doc! { "name": "deleted_local", "status": "deactive" },
+            doc! { "name": "recreated_local", "status": "deactive" },
+            doc! { "name": "recreated_local", "status": "running" },
+            doc! { "name": "local_shadows_remote", "status": "deactive" },
+        ];
+        let remote = vec![
+            doc! { "name": "local_shadows_remote", "status": "paused" },
+            doc! { "name": "deleted_remote", "status": "deactive" },
+            doc! { "name": "active_remote", "status": "running" },
+        ];
+        let deleted = resolve_deleted_source_names(&local, &remote);
+        assert!(deleted.contains("deleted_local"));
+        assert!(!deleted.contains("recreated_local"));
+        assert!(deleted.contains("local_shadows_remote"));
+        assert!(deleted.contains("deleted_remote"));
+        assert!(!deleted.contains("active_remote"));
+        assert!(!deleted.contains("absent_everywhere"));
+    }
+
+    #[test]
+    fn prune_deleted_priority_sources_removes_deactive_tasks_without_altering_pool_totals() {
+        let route = resolved_task(&priority_task(), false).unwrap();
+        let mut runtime = priority_runtime(&route, "pipeline__priority", 100);
+        let summary = doc! {
+            "_id": "user1:pipeline__priority",
+            "mode": "per_root",
+            "pool_id": "pool-a",
+            "root_count": 11,
+            "completed": 8,
+            "blocked": 0,
+            "stage_distribution": { "0": 0, "1": 3, "2": 0, "3": 0 },
+            "source_tasks": ["submitted_to_kor", "submitted_to_twn", "wave14"],
+            "source_summaries": [
+                source_summary("wave14", false, [0, 0, 0, 0]),
+                source_summary("submitted_to_kor", false, [0, 3, 0, 0]),
+                source_summary("submitted_to_twn", false, [0, 0, 0, 0]),
+            ]
+        };
+        let mut fixed = summary.clone();
+        fixed.get_array_mut("source_summaries").unwrap()[0]
+            .as_document_mut()
+            .unwrap()
+            .insert("root_count", 1_i64);
+        fixed.get_array_mut("source_summaries").unwrap()[2]
+            .as_document_mut()
+            .unwrap()
+            .insert("root_count", 7_i64);
+        apply_root_summary(&mut runtime, &fixed).unwrap();
+        let counts = ProgressCounts {
+            total: 180,
+            success: 50,
+            error: 2,
+            ..Default::default()
+        };
+        runtime.counts = Some(counts.clone());
+        let deleted = ["submitted_to_twn", "wave14"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        prune_deleted_priority_sources(&mut runtime, &deleted);
+        assert_eq!(runtime.source_tasks, vec!["submitted_to_kor"]);
+        let groups = runtime.source_summaries.as_ref().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].source_task, "submitted_to_kor");
+        assert_eq!(groups[0].root_count, 3);
+        assert_eq!(runtime.root_count, Some(11));
+        assert_eq!(runtime.completed, Some(8));
+        assert_eq!(runtime.blocked, Some(0));
+        assert_eq!(runtime.stage_distribution.as_ref().unwrap()["1"], 3);
+        assert_eq!(runtime.counts.as_ref(), Some(&counts));
     }
 }
