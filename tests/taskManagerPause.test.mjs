@@ -142,7 +142,7 @@ test('native failure or proof-verified/DB-writeback failure remains unconfirmed,
       h.command.reject(new Error(error));
       await assert.rejects(pausing, new RegExp(error));
       assert.equal(h.store.tasks[0].status, 'running');
-      assert.equal(stopStatus(h), /超时/.test(error) ? '停止确认超时' : '停止执行失败');
+      assert.equal(stopStatus(h), /超时/.test(error) ? '停止超时' : '停止失败');
       assert.equal(h.store.taskStopOperationMap['priority-a'].status, 'stop_unconfirmed');
       assert.equal(h.store.taskProgressMap['priority-a'], progress);
       assert.equal(h.lists.length, 0);
@@ -163,7 +163,7 @@ test('resolved void, stdout claims and malformed/mismatched receipts fail closed
       h.command.resolve(response);
       await assert.rejects(pausing, /暂停回执校验失败/);
       assert.equal(h.store.tasks[0].status, 'running');
-      assert.equal(stopStatus(h), '停止回执校验失败');
+      assert.equal(stopStatus(h), '停止回执无效');
       assert.equal(h.lists.length, 0);
       assert.equal(h.hooks.timers.size, 0);
     } finally { h.stop(); }
@@ -178,11 +178,11 @@ test('bounded client confirmation timeout stays unconfirmed even if native resol
     assert.equal(timer.delay, 120000);
     timer.callback();
     await assert.rejects(pausing, /停止确认超时/);
-    assert.equal(stopStatus(h), '停止确认超时');
+    assert.equal(stopStatus(h), '停止超时');
     h.command.resolve(receipt());
     await tick();
     assert.equal(h.store.tasks[0].status, 'running');
-    assert.equal(stopStatus(h), '停止确认超时');
+    assert.equal(stopStatus(h), '停止超时');
     assert.equal(h.lists.length, 0);
   } finally { h.stop(); }
 });
@@ -260,7 +260,7 @@ test('capture mutable arguments, reject duplicate pending stop, and do not commi
   unmounted.command.resolve(receipt());
   await pausing;
   assert.equal(unmounted.store.tasks[0].status, 'running');
-  assert.equal(stopStatus(unmounted), '停止回执核验中断');
+  assert.equal(stopStatus(unmounted), '停止核验中断');
   assert.equal(unmounted.lists.length, 0);
 });
 
@@ -316,7 +316,7 @@ test('full progress never retries an uncertain manual stop after time advances',
     await assert.rejects(pausing, /outcome unknown/);
     await advanceJoinTime(h, 3600000);
     assert.equal(h.calls.filter(call => call.name === 'pause_task').length, 1);
-    assert.equal(stopStatus(h), '停止执行失败');
+    assert.equal(stopStatus(h), '停止失败');
   } finally { h.stop(); }
 });
 
@@ -330,7 +330,7 @@ test('a later list snapshot does not classify an uncertain action by comparing h
       stopConfirmedTaskId: 'id-a', stopConfirmedRemote: true })]);
     assert.equal(h.store.tasks[0].status, 'paused');
     assert.equal(h.store.taskStopOperationMap['priority-a'].error, 'DB outcome unknown');
-    assert.equal(stopStatus(h), '停止执行失败');
+    assert.equal(stopStatus(h), '停止失败');
   } finally { h.stop(); }
 });
 
@@ -529,7 +529,7 @@ test('actual handler routes only fixed stages for the exact pending operation/re
     assert.equal(operation.stage, 'control_write');
     assert.match(operation.error, /执行退出已核验.*matched_count=0.*原任务目标变化/);
     assert.equal(operation.status, 'stop_unconfirmed');
-    assert.equal(stopStatus(h), '停止执行失败');
+    assert.equal(stopStatus(h), '停止失败');
     assert.equal(h.state.handleTaskOperationStage(stageEvent(stopCall)), false);
     assert.equal(h.store.tasks[0].status, 'running');
     assert.equal(h.store.taskProgressMap['priority-a'], saved);
@@ -568,7 +568,7 @@ test('stop timeout and away/back replacement fence late stages, proof and older 
     assert.equal(h.state.handleTaskOperationStage(stageEvent(old)), false);
     await assert.rejects(pausing, /120 秒/);
     assert.equal(h.store.taskStopOperationMap['priority-a'].stage, 'process_exit');
-    assert.equal(stopStatus(h), '停止确认超时');
+    assert.equal(stopStatus(h), '停止超时');
     h.store.setTaskSource('priority-a', false); h.store.setTaskSource('priority-a', true);
     const newer = h.store.beginTaskStop(task());
     assert.notEqual(newer.requestId, old.args.requestId);
@@ -650,8 +650,8 @@ test('control_write followed by client timeout/disposal records missing final re
       assert.equal(h.store.tasks[0].status, 'running');
       const { stopDiagnostic } = await import('../src/utils/taskDiagnostics.js');
       const detail = stopDiagnostic(h.store.tasks[0], op, stopStatus(h)).detail;
-      assert.match(detail, /control_write 最终写入结果待核对/);
-      assert.doesNotMatch(detail, /控制记录写入失败/);
+      assert.match(detail, /进程已退出，状态回写结果待核对（control_write）/);
+      assert.doesNotMatch(detail, /任务状态回写失败/);
       if (outcome === 'timeout') { h.command.resolve(receipt()); await tick(); assert.equal(h.store.tasks[0].status, 'running'); }
     } finally { h.stop(); }
   }
@@ -1371,14 +1371,14 @@ test('v4 R2 actual router.resolve + original view handler renders exact-ID task 
       progress: h.state.detailTask.value && h.store.taskProgressMap[h.state.detailTask.value.name],
     }) }));
     let html = await renderDetails();
-    assert.match(html, /任务详情/); assert.match(html, /仅远端登记/);
-    assert.match(html, /未决.*已接受回执明细/); assert.match(html, /不是本任务完整结果/);
+    assert.match(html, /基本信息/); assert.match(html, /仅远端登记/);
+    assert.match(html, /查看结果/); assert.match(html, /前往数据页浏览 Alpha 库/);
     assert.match(html, /taskctl results/);
     h.store.replaceTasks([{ ...original, _id: 'new-id' }]);
     assert.equal(h.state.detailTask.value, null);
-    html = await renderDetails(); assert.match(html, /未找到当前活动记录/); assert.match(html, /不.*按同名任务认领/);
+    html = await renderDetails(); assert.match(html, /未找到该任务的活动记录/);
     h.store.replaceTasks([{ ...original, status: 'deactive' }]);
-    html = await renderDetails(); assert.match(html, /该记录已归档/);
+    html = await renderDetails(); assert.match(html, /此任务已归档/);
     await h.state.closeTaskDetails(); await tick(); assert.equal(router.currentRoute.value.query.taskId, undefined);
     assert.equal(h.state.detailTaskId.value, '');
     // Real handler is wired from BOTH cards and detail panel in actual SFC.

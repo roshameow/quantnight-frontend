@@ -127,7 +127,7 @@ test('legacy failure stays visible, unknown exposes native regenerate/delete/syn
     assert.equal(view.button('重新生成').props.disabled, false);
     props.task = failed({ status: 'generation_unknown', generation: { id: 'uncertain', phase: 'generation_unknown' } });
     await nextTick();
-    assert.match(view.text(), /生成结果核验缺少最终回执/);
+    assert.match(view.text(), /生成待核验/);
     assert.doesNotMatch(view.text(), /生成失败（generation_failed）/);
     assert.equal(view.button('重新生成').props.disabled, false);
     assert.equal(view.button('删除').props.disabled, false);

@@ -12,15 +12,9 @@
 
 ### 2. 配置管理
 
-应用TOML选择 `env.working_dir` 后端根、UI库/集合和脚本设置；连接端点以该后端原MongoConfig（私有 `credentials.yaml`）为权威，不使用TOML旧URI字段。Settings不替代后端凭据/连接配置；不要上传凭据或回执。
-
-**macOS明确登记runtime后**，GUI与CLI是同一headless任务host的平级客户端。用户级launchd socket在首次使用时启动host，不需要先开GUI、不经MCP。任务列表/remote-only缓存、诊断、操作与进度投影都由该host负责；Alpha/data/PNL/correlation等非任务功能仍保留GUI原独立数据池。
-
-- 构建、登记和安全采用见[唯一构建/部署手册](../crates/taskctl/README.md#runtime-enrollment-and-safe-adoption)，业务CLI见[使用手册](cli-usage.md)。拖入.app或修改磁盘文件不等于host已登记/加载。
-- 关闭GUI不停止host或回测runner，不取消已接受平台请求；重新打开GUI只重新接入客户端。操作断连/失响应不能自动重发，先核原任务/generation/launch/业务回执。
-- UI设置仍沿原界面规则采用；GUI非任务数据配置按原应用重开加载。**任务host配置/共享源码变化不能仅靠重启GUI生效**：由原部署owner先drain已接操作，再明确换代并核host loaded identity，不能杀busy host。
-- GUI任务诊断需要host明确选择原canonical AppConfig，保留check_task_status脚本合同；原loader仍使用MongoConfig连接权威。部署候选旗标为 `--runtime-app-config`（见唯一手册），不上传全AppConfig/URI或任意脚本；backend_root只保留纯CLI语义。已有schema2仅升exe无新cfg保留selector，换selector先旧binding安全停止再发布，不先改指针。
-- schema1未启用runtime时保留原模式；第一版runtime登记仅支持macOS，Windows等原未启用路径不删除。本文描述源码合同，不声称现有安装包已经采用。
+- **连接与权限**：应用 TOML 选择 `env.working_dir` 后端目录、UI 库/集合名及脚本映射；MongoDB 连接地址以该后端的 `credentials.yaml`（MongoConfig）为准。请勿在配置文件中上传凭据或任务回执。
+- **macOS 后台服务（Runtime Host）**：登记后台任务宿主后，GUI 与 CLI 共用同一套任务调度服务（由用户级 `launchd` 按需拉起）。关闭 GUI 不会停止正在运行的任务或取消已提交的平台请求，重新打开 GUI 即可自动重连。
+- **配置生效范围**：界面展示与非任务数据分析设置按常规重启 GUI 生效；若修改了后端目录绑定或任务服务源码，需按[构建与采用手册](../crates/taskctl/README.md#runtime-enrollment-and-safe-adoption)安全升级任务宿主（仅重启 GUI 不会替换运行中的任务服务）。
 
 ---
 
@@ -28,11 +22,19 @@
 
 ### 任务管理器 (Task Manager)
 
-这是应用的主界面，您可以在这里看到所有已创建的任务列表。
+在主界面可以查看和管理所有活动任务，卡片按类型分为 **普通 / Super 任务** 与 **Priority 精炼任务**：
 
-- **查看任务**: 列表会显示任务的名称、类型、状态等信息。
-- **操作任务**: 每个任务卡片上都提供了 `启动` / `暂停` / `删除` 等常用操作按钮。
-- **任务卡片进度**: 卡片显示 `✓ 成功 | ✗ 失败 | Σ 总计`（格式为 `普通数+插队数`）。进度由 watcher 实时推送，isRemote 任务显示的是**远程库**的状态。
+- **普通 / Super 任务卡片**：
+  - **状态与进度**：右上角标签展示当前任务状态（如 `ready`、`运行中`、`派发暂停（待核验）`、`派发暂停（等配额）`、`paused` 等）；下方进度条与统计显示 `✓ 成功 | ✗ 失败 | 已取消 | Σ 总计`（格式为 `普通+插队`）。
+  - **运行诊断与详情**：点击 `运行诊断` 可只读检查当前进程与派发状态（不影响任务运行）；若存在诊断信息、生成失败原因或配额说明，会自动折叠在 `诊断详情` 中，点击即可展开。
+  - **任务操作**：支持 `查看`（打开任务详情弹窗）、`生成list`、`发送到远程`、`启动`、`暂停`、`删除`（安全归档，保留正式结果与回执）。
+
+- **Priority 精炼任务卡片**：
+  - **来源与 Root 池**：按来源任务分别展示已追踪的 Root 数量及各阶段分布（`R0 / R1 / R2 / R3`）与 `完成 / 阻塞` 计数；右上角展示当前研究或控制状态，底部展示 `远程/本地` 开关、账号及 `优先级` 标签（悬停可查看调度规则）。
+  - **折叠详情与参数**：次要池指标（`待规划 / 待反馈 / 待槽位`、`待完成项`）、来源主机、`每 Root 上限` 与 `筛选条件` 均收拢在 `更多详情` 折叠面板中，需要时再展开查看。
+  - **新建与配置**：点击顶部 `添加Priority任务`，可编辑配置 JSON，并在弹窗底部的 `配置参数说明` 折叠区查阅调度权重、分阶段预算与模板开关说明。
+
+- **任务详情弹窗**：点击卡片上的 `详情` / `查看` 可分段查看基本信息、运行状态与本地进度统计，并附带 `taskctl results` 分页查询命令及前往数据页浏览 Alpha 库的快捷入口。
 
 ### 创建新任务
 

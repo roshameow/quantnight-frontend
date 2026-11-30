@@ -9,8 +9,13 @@ export const DEFAULT_PRIORITY_ROUNDS = Object.freeze({
   enabled: true, max_rounds: 3, max_simulations_per_round: 60, promote_top_k: 5,
   exploration_fraction: 0.2, wait_timeout: 7200, poll_interval: 30,
 });
-export const PRIORITY_SCHEDULING_HINT = '数值越大越优先；先任务优先级，再R3→R2→R1，同阶段已开始root优先；正在运行的模拟继续执行';
-export const PRIORITY_CONFIG_HINT = 'priority（默认1）为有限正数调度权重。' + PRIORITY_SCHEDULING_HINT + '。refine_templates: "auto" 9种模板中默认启用前5种 ablation、turnover_adjust、operator_transfer、group_op_add、event_op_add；新建 pipeline/auto 默认 rounds.enabled:true，每个 root 独立最多3阶段×每阶段60次实际回测，每个 root 累计最多180次；rounds.max_rounds 表示每root最大阶段数，max_simulations_per_round 表示每root阶段cap。每个 root 在本阶段取得实际反馈后晋级前5名，按已测表现与20%探索自适应选择方向。sign 方向规范化为免费前置；独立 ablation 只消融结构并保留 settings，实际回测计入阶段预算；turnover_adjust 仅产生0/1条 decay-only 变体。sign_flip 登记在最后，适用于legacy纯翻转；rounds.enabled:true 或 direction_normalization:true 时请使用 ablation/auto，显式启用 sign_flip 将报错。旧配置需明确修改模板名，沿用已有预算记录。每模板默认10条，作用于每源×方向的候选池；max_variants_per_alpha 默认40，约束legacy扇出。source_scope 默认 active，持续吸收所选 Priority 主机 control 注册表中同 auth 的当前 active regular 任务的成功真实 results；source_tasks 可设为非空任务名列表以筛选来源。root 建立时固定 source_task/source_remote；切换活跃任务只影响新 roots；变体写回该 root 原来源任务。前端负责启动和监控；per-root controller/CPU生成在所选 Priority 运行主机执行（remote/local），CP目标独立于来源执行，来源按root.source_remote路由。来源任务 normal consumer 需支持 protocol3，缺少该支持时处于等待阶段。省略 rounds 或 enabled:false 使用 legacy continuous 与列表顺序；已保存配置沿用原 rounds 设置。refine_templates 支持模板名数组或 [{"name":"event_op_add","enabled":true,"params":{"num_variants":6,"max_attempts":60},"max_variants":10}]；enabled:false 关闭该模板，[] 全部关闭。event_op_add 的 open_events / exit_events 可设为非空字符串列表，num_variants 默认6、max_attempts 默认60（均须正整数），include_regional 须为布尔值。datafield_replacement / change_settings / fastexpr_to_python 在显式加入时启用。';
+export const PRIORITY_SCHEDULING_HINT = '数值越大越优先；高阶段（R3→R2→R1）与已启动 Root 优先调度，不中断运行中的模拟';
+export const PRIORITY_CONFIG_HINT = [
+  '• 调度优先级：priority（默认 1，正数），数值越大越优先；按任务优先级、阶段 R3→R2→R1、已启动 Root 优先调度。',
+  '• 分阶段预算：rounds.enabled 默认 true，每个 Root 最多 3 轮 × 每轮 60 次回测（累计 180 次）；每轮取前 5 名晋级（20% 探索）。',
+  '• 精炼模板：refine_templates 默认 "auto"（启用 ablation、turnover_adjust、operator_transfer、group_op_add、event_op_add；每模板默认 10 条，max_variants_per_alpha 默认 40）。可选扩展：datafield_replacement、change_settings、fastexpr_to_python；sign_flip 仅用于旧版模式（rounds 关闭时）。支持数组或对象写法，例如 {"name":"event_op_add","enabled":true,"params":{"num_variants":6,"max_attempts":60},"max_variants":10}，[] 表示全部关闭。',
+  '• 来源与主机：source_scope 默认 active（自动跟踪同账号活跃普通任务）；设置 source_tasks 可限定来源列表。Priority 运行主机可独立选本地/远程，来源任务按各自执行端运行（需支持 protocol3）。',
+].join('\n');
 const RESERVED_PARAMS = new Set(["response", "async_client", "client", "auth_profile", "task_name", "force", "ablation_only"]);
 
 const clone = (value) => JSON.parse(JSON.stringify(value));

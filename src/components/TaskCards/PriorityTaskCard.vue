@@ -18,12 +18,11 @@
       </div>
     </template>
 
-    <details class="operation-diagnostics" style="font-size: 12px; margin-bottom: 4px">
-      <summary style="cursor: pointer">运行 / 停止详情</summary>
-      <div style="white-space: pre-wrap; overflow-wrap: anywhere">
-        <div v-if="taskRuntimeStatus">消费者检查：{{ consumerStatus }}（只读快照）</div>
-        <div v-else>业务控制状态：{{ task.status }}（未主动查询进程）</div>
-        <div v-if="diagnosticDetails">{{ diagnosticDetails }}</div>
+    <details v-if="taskRuntimeStatus || diagnosticDetails" class="operation-diagnostics" style="font-size: 12px; margin-bottom: 4px">
+      <summary style="cursor: pointer">诊断详情</summary>
+      <div class="diagnostic-body">
+        <div v-if="taskRuntimeStatus">进程检查：{{ consumerStatus }}</div>
+        <div v-if="diagnosticDetails" style="white-space: pre-line; overflow-wrap: anywhere">{{ diagnosticDetails }}</div>
       </div>
     </details>
     <div v-if="displayProgress" style="margin-bottom: 4px">
@@ -42,69 +41,92 @@
       </div>
     </div>
     <div v-else style="font-size: 12px; margin-bottom: 4px">
-      <n-text depth="3">✓ — | ✗ — | Σ —（进度未确认）</n-text>
+      <n-text depth="3">暂无统计数据</n-text>
     </div>
-    <div v-if="progressStale" style="font-size: 12px; margin-bottom: 4px">
-      <n-text type="warning">{{ progressError || '进度加载中，尚未收到实际计数…' }}</n-text>
-      <n-text v-if="displayProgress" depth="3">（保留上次实际统计）</n-text>
+    <div v-if="progressError" style="font-size: 12px; margin-bottom: 4px">
+      <n-text type="warning">同步异常：{{ progressError }}</n-text>
+      <n-text v-if="displayProgress" depth="3">（沿用上次统计）</n-text>
     </div>
-    <div>{{ stopStatus || hasProcessDiagnostic || !(roundEnabled || runtime) ? '任务状态' : '研究状态' }}：{{ displayRuntimeStatus }}</div>
-    <div v-if="(stopStatus || hasProcessDiagnostic) && (roundEnabled || runtime)">
+    <div v-else-if="progressStale && !displayProgress" style="font-size: 12px; margin-bottom: 4px">
+      <n-text depth="3">进度加载中…</n-text>
+    </div>
+    <div v-if="(stopStatus || hasProcessDiagnostic) && (roundEnabled || runtime)" class="card-line">
       研究状态：{{ researchStatus }}
+    </div>
+    <div v-else-if="(roundEnabled || runtime) && !runtime?.status && !runtime?.stage && !progressError" class="card-line">
+      <n-text depth="3">尚未获取 Root 池状态</n-text>
     </div>
     <div v-if="roundEnabled || runtime" style="font-size: 12px; margin-top: 4px">
       <template v-if="!legacyRuntime">
-        <div v-for="group in sourceGroups" :key="group.key" class="source-group">
-          {{ group.source_task }}<template v-if="group.distinguishHost">（{{ group.source_remote ? '远程' : '本地' }}）</template> · Roots {{ group.root_count ?? '—' }} ·
-          R0 {{ group.stage_distribution ? (group.stage_distribution['0'] ?? 0) : '—' }} /
-          R1 {{ group.stage_distribution?.['1'] ?? '—' }} /
-          R2 {{ group.stage_distribution?.['2'] ?? '—' }} /
-          R3 {{ group.stage_distribution?.['3'] ?? '—' }}<template v-if="sourceGroups.length <= 1 && runtime && (runtime.completed != null || runtime.blocked != null)"> · 已完结 {{ runtime.completed ?? 0 }} / 阻塞 {{ runtime.blocked ?? 0 }}</template>
-        </div>
-        <div v-if="sourceGroups.length > 1 && runtime && (runtime.completed != null || runtime.blocked != null)">
-          总计状态：已完结 {{ runtime.completed ?? 0 }} / 阻塞 {{ runtime.blocked ?? 0 }}
-        </div>
-        <div v-if="!sourceGroups.length">Roots {{ runtime?.root_count ?? '—' }} ·
-          R0 {{ runtime?.stage_distribution ? (runtime.stage_distribution['0'] ?? 0) : '—' }} /
-          R1 {{ runtime?.stage_distribution?.['1'] ?? '—' }} /
-          R2 {{ runtime?.stage_distribution?.['2'] ?? '—' }} /
-          R3 {{ runtime?.stage_distribution?.['3'] ?? '—' }}<template v-if="runtime && (runtime.completed != null || runtime.blocked != null)"> · 已完结 {{ runtime.completed ?? 0 }} / 阻塞 {{ runtime.blocked ?? 0 }}</template></div>
-        <div v-if="sourceGroupsUnconfirmed"><n-text type="warning">来源分组未确认，请更新状态</n-text></div>
-      </template>
-      <n-text v-else type="warning">旧 campaign 记录（只读）</n-text>
-      <div v-if="legacyRuntime || !sourceGroups.length">来源任务：{{ sourceNames }}</div>
-      <div v-if="runtimeWarning"><n-text type="warning">{{ runtimeWarning }}</n-text></div>
-      <div v-if="runtime?.data_source === 'own_task_fallback'"><n-text type="warning">仅旧本任务集合（账本未确认）</n-text></div>
-      <div v-if="runtime?.reason === 'source_consumer_upgrade_required'"><n-text type="warning">
-        等待来源任务 normal consumer 的 protocol3 支持
-      </n-text></div>
-      <details class="runtime-details">
-        <summary>详情 / Details</summary>
-        <template v-if="!legacyRuntime">
-          <div v-if="sourceGroups.length">总 Roots {{ runtime?.root_count ?? '—' }} ·
-            R0 {{ runtime?.stage_distribution ? (runtime.stage_distribution['0'] ?? 0) : '—' }} /
-            R1 {{ runtime?.stage_distribution?.['1'] ?? '—' }} /
-            R2 {{ runtime?.stage_distribution?.['2'] ?? '—' }} /
-            R3 {{ runtime?.stage_distribution?.['3'] ?? '—' }}</div>
-          <div v-for="group in sourceGroups" :key="'host:' + group.key">来源执行：{{ group.source_task }} ·
-            {{ typeof group.source_remote === 'boolean' ? (group.source_remote ? 'remote' : 'local') : '主机未确认' }}</div>
-          <div>每 root ≤3阶段 · ≤60/阶段 · ≤180累计</div>
-          <div>各 root 使用冻结配置中的阶段上限；Priority运行主机可local/remote；来源执行独立按source_remote，可local/remote</div>
-          <div>待规划 {{ runtime?.stage_distribution?.['0'] ?? '—' }} · 待反馈 {{ runtime?.waiting_feedback ?? '—' }} · 待slots {{ runtime?.waiting_slots ?? '—' }} ·
-            完成roots {{ runtime?.completed ?? '—' }} · 阻塞roots {{ runtime?.blocked ?? '—' }}</div>
+        <template v-if="sourceGroups.length">
+          <div v-for="group in sourceGroups" :key="group.key" class="source-group">
+            <div>{{ group.source_task }}<template v-if="group.distinguishHost">（{{ group.source_remote ? '远程' : '本地' }}）</template> · Roots {{ group.root_count ?? '—' }}</div>
+            <div class="source-stages">
+              R0 {{ group.stage_distribution ? (group.stage_distribution['0'] ?? 0) : '—' }} /
+              R1 {{ group.stage_distribution ? (group.stage_distribution['1'] ?? 0) : '—' }} /
+              R2 {{ group.stage_distribution ? (group.stage_distribution['2'] ?? 0) : '—' }} /
+              R3 {{ group.stage_distribution ? (group.stage_distribution['3'] ?? 0) : '—' }}<template v-if="sourceGroups.length === 1 && runtime && (runtime.completed != null || runtime.blocked != null)"> · 完成 {{ runtime.completed ?? 0 }} / 阻塞 {{ runtime.blocked ?? 0 }}</template>
+            </div>
+          </div>
+          <div v-if="sourceGroups.length > 1 && runtime && (runtime.completed != null || runtime.blocked != null)" class="card-line">
+            完成 {{ runtime.completed ?? 0 }} · 阻塞 {{ runtime.blocked ?? 0 }}
+          </div>
+          <div v-if="sourceGroupsUnconfirmed" class="card-line"><n-text type="warning">来源分组待刷新</n-text></div>
         </template>
-        <div>来源选择：动态 active regular（所选Priority主机control同 auth，来源可local/remote）；指定来源以来源任务列表为准</div>
-        <div v-if="runtime?.reason">状态说明：{{ runtime.reason }}</div>
-        <div>待完成 {{ runtime?.unresolved ?? '—' }}（含等待与待核验结果）</div>
-        <div v-if="priorityConfig?.filter_params">Filter Params: {{ priorityConfig.filter_params }}</div>
+        <template v-else>
+          <div class="source-group">
+            <div>Roots {{ runtime?.root_count ?? '—' }}</div>
+            <div class="source-stages">
+              R0 {{ runtime?.stage_distribution ? (runtime.stage_distribution['0'] ?? 0) : '—' }} /
+              R1 {{ runtime?.stage_distribution ? (runtime.stage_distribution['1'] ?? 0) : '—' }} /
+              R2 {{ runtime?.stage_distribution ? (runtime.stage_distribution['2'] ?? 0) : '—' }} /
+              R3 {{ runtime?.stage_distribution ? (runtime.stage_distribution['3'] ?? 0) : '—' }}<template v-if="runtime && (runtime.completed != null || runtime.blocked != null)"> · 完成 {{ runtime.completed ?? 0 }} / 阻塞 {{ runtime.blocked ?? 0 }}</template>
+            </div>
+          </div>
+          <div class="card-line">来源：{{ sourceNames }}</div>
+        </template>
+      </template>
+      <template v-else>
+        <n-text type="warning">旧版记录（只读）</n-text>
+        <div class="card-line">来源：{{ sourceNames }}</div>
+      </template>
+      <div v-if="runtimeWarning" class="card-line"><n-text type="warning">{{ runtimeWarning }}</n-text></div>
+      <div v-if="runtime?.data_source === 'own_task_fallback'" class="card-line"><n-text type="warning">当前仅显示旧集合数据</n-text></div>
+      <div v-if="runtime?.reason === 'source_consumer_upgrade_required' && runtimeWarning !== formatPriorityReason('source_consumer_upgrade_required')" class="card-line"><n-text type="warning">
+        {{ formatPriorityReason('source_consumer_upgrade_required') }}
+      </n-text></div>
+      <details v-if="hasDetailsContent" class="runtime-details">
+        <summary>更多详情</summary>
+        <div class="details-body">
+          <div v-if="hasPoolMetrics" class="detail-section">
+            <div v-if="sourceGroups.length > 1 && runtime?.root_count != null">
+              总计：{{ runtime.root_count }} Roots（R0 {{ runtime?.stage_distribution ? (runtime.stage_distribution['0'] ?? 0) : 0 }} /
+              R1 {{ runtime?.stage_distribution?.['1'] ?? 0 }} /
+              R2 {{ runtime?.stage_distribution?.['2'] ?? 0 }} /
+              R3 {{ runtime?.stage_distribution?.['3'] ?? 0 }}）
+            </div>
+            <div v-if="runtime?.stage_distribution || runtime?.waiting_feedback != null || runtime?.waiting_slots != null">
+              待规划 {{ runtime?.stage_distribution?.['0'] ?? 0 }} · 待反馈 {{ runtime?.waiting_feedback ?? 0 }} · 待槽位 {{ runtime?.waiting_slots ?? 0 }}
+            </div>
+            <div v-if="runtime?.completed != null || runtime?.blocked != null">
+              已完成 {{ runtime?.completed ?? 0 }} · 阻塞 {{ runtime?.blocked ?? 0 }}
+            </div>
+            <div v-if="runtime?.unresolved != null">待完成项：{{ runtime.unresolved }}</div>
+          </div>
+          <div v-if="sourceHosts.length || roundBudgetText || formattedFilterParams || runtime?.reason" class="detail-section">
+            <div v-for="group in sourceHosts" :key="'host:' + group.key">
+              来源主机：{{ group.source_task }}（{{ group.source_remote ? '远程' : '本地' }}）
+            </div>
+            <div v-if="roundBudgetText">{{ roundBudgetText }}</div>
+            <div v-if="formattedFilterParams">筛选条件：{{ formattedFilterParams }}</div>
+            <div v-if="runtime?.reason">状态原因：{{ formatPriorityReason(runtime.reason) }}</div>
+          </div>
+        </div>
       </details>
-    </div>
-    <div style="margin-top: 4px; font-size: 12px; color: #555">
-      <span :title="PRIORITY_SCHEDULING_HINT">调度优先级 {{ priorityConfig?.priority ?? 1 }}</span>
     </div>
 
     <div v-if="taskMutationIssue(task)" style="font-size: 12px; margin: 4px 0"><n-text type="warning">{{ taskMutationIssue(task) }}</n-text></div>
-    <n-space align="center" style="margin-top: 2px">
+    <n-space align="center" style="margin-top: 6px">
       <n-switch
         :value="task.isRemote"
         :disabled="!!taskMutationIssue(task)"
@@ -121,9 +143,12 @@
       <n-tag v-else size="small" :bordered="false" type="info" style="background-color: #e3f2fd; color: #1976d2;">
         user1
       </n-tag>
+      <n-tag size="small" :bordered="false" type="warning" :title="PRIORITY_SCHEDULING_HINT">
+        优先级 {{ priorityConfig?.priority ?? 1 }}
+      </n-tag>
     </n-space>
     <n-space style="margin-top: 10px" justify="center">
-      <n-button size="small" @click="$emit('view')">查看任务详情</n-button>
+      <n-button size="small" @click="$emit('view')">详情</n-button>
       <n-button size="small" type="success" :disabled="!!taskMutationIssue(task)" @click="$emit('start')">
         <template #icon>>></template>启动
       </n-button>
@@ -195,15 +220,47 @@ export function prioritySourceGroups(runtime, configuredSources) {
     distinguishHost: groups.filter(other => other.source_task === group.source_task).length > 1 }));
 }
 
+const PRIORITY_REASON_LABELS = {
+  awaiting_consumer: '等待来源任务消费',
+  no_eligible_source_results: '暂无符合条件的来源结果',
+  no_eligible_real_source_results: '暂无符合条件的来源结果',
+  root_pool_not_registered: '尚未初始化 Root 池',
+  feedback_incomplete_or_wait_timeout: '来源反馈超时或未完整返回',
+  source_consumer_upgrade_required: '来源任务需升级至 protocol3 消费者',
+  round_limit_reached: '已达阶段上限',
+  root_stage_limit_reached: '已达阶段上限',
+  no_improvement: '本轮无更优结果',
+  no_new_legal_variants: '无新的合法变体',
+  campaign_outcome_unknown: '阶段结果未确认',
+};
+
+export function formatFilterParams(params) {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return '';
+  const parts = [];
+  for (const [key, value] of Object.entries(params)) {
+    if (value == null || value === '') continue;
+    if (key === 'sharpe_th') parts.push(`Sharpe ≥ ${value}`);
+    else if (key === 'fitness_th') parts.push(`Fitness ≥ ${value}`);
+    else if (key === 'usage') parts.push(String(value));
+    else parts.push(`${key}=${typeof value === 'object' ? JSON.stringify(value) : value}`);
+  }
+  return parts.join(' · ');
+}
+
+export function formatPriorityReason(reason) {
+  if (!reason) return '';
+  return PRIORITY_REASON_LABELS[reason] || String(reason);
+}
+
 export function priorityDisplayStatus(runtime, roundEnabled, controlStatus, stopStatus) {
   // Research events cannot confirm process exit or replace an operation result.
-  if (stopStatus) return stopStatus;
+  if (stopStatus) return stopStatus === 'stopping' ? '停止中' : stopStatus;
   if (controlStatus === 'paused') return 'paused';
   const status = runtime?.status || runtime?.stage || (roundEnabled ? 'waiting' : controlStatus);
-  if (status === 'paused') return '研究暂停（非执行状态）';
+  if (status === 'paused') return '研究已暂停';
   if (runtime && ['completed', 'done', 'success'].includes(status) &&
       (!runtime.counts || runtime.unresolved !== 0)) return 'waiting';
-  return String(status).toLowerCase() === 'unknown' ? `研究状态缺少有效结果：${runtime?.reason || runtime?.last_error || '缺少阶段及原因，请刷新 root 池元数据'}` : status;
+  return String(status).toLowerCase() === 'unknown' ? '研究状态未知' : status;
 }
 
 // unresolved includes ordinary pending/processing and cannot identify UNKNOWN.
@@ -214,16 +271,16 @@ export function priorityRuntimeWarning(runtime) {
   const routineReasons = ['awaiting_consumer', 'no_eligible_source_results', 'no_eligible_real_source_results',
     'round_limit_reached', 'root_stage_limit_reached', 'no_eligible_successful_feedback',
     'no_improvement', 'no_new_legal_variants'];
-  if (runtime?.reason && (abnormal || !routineReasons.includes(runtime.reason))) return runtime.reason;
-  if (status === 'unknown') return runtime?.last_error || '研究元数据缺少有效结果及失败原因；请刷新 root 池元数据';
-  if (runtime?.blocked > 0) return `阻塞roots ${runtime.blocked}：请检查来源反馈并更新状态`;
+  if (runtime?.reason && (abnormal || !routineReasons.includes(runtime.reason))) return formatPriorityReason(runtime.reason);
+  if (status === 'unknown') return runtime?.last_error || '研究状态未知，请刷新状态';
+  if (runtime?.blocked > 0) return `有 ${runtime.blocked} 个 Root 阻塞，请检查来源反馈`;
   return null;
 }
 
 export function priorityStatusType(status) {
   if (['completed', 'done', 'success'].includes(status)) return 'success';
-  if (['stopping', '停止执行中', '停止确认超时', '停止回执核验中断', '研究暂停（非执行状态）', 'blocked', 'waiting', 'waiting_feedback', 'waiting_slots', 'dispatching', 'running', 'initializing', 'idle', 'active'].includes(status)) return 'warning';
-  if (['error', 'failed', '停止执行失败', '停止回执校验失败'].includes(status)) return 'error';
+  if (/失败|超时|不匹配|无效|异常/.test(status) || ['error', 'failed'].includes(status)) return 'error';
+  if (['stopping', '停止中', '停止核验中断', '研究已暂停', 'blocked', 'waiting', 'waiting_feedback', 'waiting_slots', 'dispatching', 'running', 'initializing', 'idle', 'active'].includes(status)) return 'warning';
   return 'default';
 }
 </script>
@@ -270,13 +327,29 @@ watch(() => props.progress?.priority_campaign, (payload) => {
 const legacyRuntime = computed(() => runtime.value?.mode === 'legacy' || (!runtime.value?.pool_id && !!runtime.value?.campaign_id));
 const sourceNames = computed(() => {
   const names = runtime.value?.source_tasks?.length ? runtime.value.source_tasks : priorityConfig.value?.source_tasks;
-  return Array.isArray(names) && names.length ? names.join(', ') : '动态 active regular';
+  return Array.isArray(names) && names.length ? names.join(', ') : '自动跟踪活跃任务';
 });
 const sourceGroups = computed(() => prioritySourceGroups(runtime.value, priorityConfig.value?.source_tasks));
 const sourceGroupsUnconfirmed = computed(() => sourceGroups.value.length > 0 &&
   sourceGroups.value.some(group => group.root_count == null));
 const runtimeWarning = computed(() => priorityRuntimeWarning(runtime.value));
 const roundEnabled = computed(() => priorityConfig.value?.rounds?.enabled === true);
+const formattedFilterParams = computed(() => formatFilterParams(priorityConfig.value?.filter_params));
+const roundBudgetText = computed(() => {
+  if (!roundEnabled.value && !runtime.value?.max_rounds) return '';
+  const maxRounds = runtime.value?.max_rounds ?? priorityConfig.value?.rounds?.max_rounds ?? 3;
+  const maxPerRound = runtime.value?.max_per_round ?? priorityConfig.value?.rounds?.max_simulations_per_round ?? 60;
+  return `每 Root 上限：${maxRounds} 轮 × ${maxPerRound} 次/轮（累计 ${maxRounds * maxPerRound}）`;
+});
+const hasPoolMetrics = computed(() => !legacyRuntime.value && !!(runtime.value && (
+  runtime.value.root_count != null || runtime.value.stage_distribution ||
+  runtime.value.waiting_feedback != null || runtime.value.waiting_slots != null ||
+  runtime.value.completed != null || runtime.value.blocked != null || runtime.value.unresolved != null
+)));
+const sourceHosts = computed(() => sourceGroups.value.filter(g => typeof g.source_remote === 'boolean'));
+const hasDetailsContent = computed(() =>
+  hasPoolMetrics.value || sourceHosts.value.length > 0 || Boolean(roundBudgetText.value) ||
+  Boolean(formattedFilterParams.value) || Boolean(runtime.value?.reason));
 const displayProgress = computed(() => {
   if (roundEnabled.value || runtime.value) return runtime.value?.counts ?? null;
   const p = props.progress;
@@ -304,9 +377,7 @@ const hasProcessDiagnostic = computed(() => props.task.status === 'running' && p
   (props.taskRuntimeStatus.state !== 'running' || /检查/.test(consumerStatus.value)));
 const displayStatus = computed(() => stopStatus.value || hasProcessDiagnostic.value ? consumerStatus.value
   : (roundEnabled.value || runtime.value) ? researchStatus.value : consumerStatus.value);
-const displayRuntimeStatus = computed(() => !stopStatus.value && !hasProcessDiagnostic.value && (roundEnabled.value || runtime.value) &&
-  !runtime.value?.status && !runtime.value?.stage
-    ? `尚未取得 root 池状态：${runtime.value?.last_error || '元数据检查尚未返回有效阶段或研究结果'}` : displayStatus.value);
+const displayRuntimeStatus = computed(() => displayStatus.value);
 
 let disposed = false;
 let unlisten;
@@ -390,15 +461,46 @@ const getStatusType = priorityStatusType;
 </script>
 
 <style scoped>
-.source-group {
+.card-line {
+  margin-top: 3px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.runtime-details {
+.source-group {
   margin-top: 4px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.source-stages {
+  color: #666;
+  font-size: 11.5px;
+}
+.diagnostic-body {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid #f0c078;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  line-height: 1.5;
+}
+.runtime-details {
+  margin-top: 6px;
   color: #666;
 }
 .runtime-details > summary {
   cursor: pointer;
+}
+.details-body {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid #f0e6d2;
+  line-height: 1.5;
+}
+.detail-section + .detail-section {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #f0e6d2;
 }
 .task-card {
   max-width: 300px;

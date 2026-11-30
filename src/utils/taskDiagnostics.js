@@ -31,8 +31,7 @@ export function validRuntimeStage(value, target) {
     scriptStages.runtime.includes(value.stage) && cleanText(value.message, 1024)
 }
 export function stageDetails(value) {
-  return value?.stage ? `最后到达阶段 [${value.stage}]：${value.detail || '该阶段说明缺失'}`
-    : '最后到达阶段：等待原生阶段回报'
+  return value?.stage ? `阶段 [${value.stage}]：${value.detail || '无说明'}` : ''
 }
 export function failureKind(error) {
   return /timeout|timed out|超时/i.test(String(error)) ? 'timeout' : 'error'
@@ -47,22 +46,30 @@ export function stopDiagnostic(task, operation, stopStatus) {
   if (!operation || operation.name !== task.name || operation.isRemote !== (task.isRemote === true) ||
       (typeof operation._id === 'object' ? operation._id?.$oid : operation._id) !== id) operation = null
   if (stopStatus === 'paused') {
-    if (operation?.status !== 'paused') return { status: 'paused', detail: '任务列表显示已暂停；不是本次停止操作的回执。' }
+    if (operation?.status !== 'paused') return null
     const evidence = operation.receipt?.confirmationBasis === 'session_absent'
-      ? '已暂停（tmux会话缺失）：已核验目标主机的精确会话缺失。'
-      : '原生停止操作已确认。'
-    return { status: 'paused', detail: `${stageDetails(operation)} · ${evidence}` }
+      ? '已确认停止（目标会话已不存在）'
+      : '已确认停止'
+    return { status: 'paused', detail: evidence }
   }
   // The caller's stopStatus has already applied the store's identity/host gates.
-  const status = stopStatus === 'stopping' ? '停止执行中' : stopStatus
-  const evidence = /执行退出已核验/.test(`${operation?.detail || ''} ${operation?.error || ''}`)
-    ? '执行退出已核验' : '暂停依据已核验'
-  return { status, detail: [stageDetails(operation), operation?.stage === 'control_write' && operation?.status === 'stop_unconfirmed'
+  const status = stopStatus === 'stopping' ? '停止中' : stopStatus
+  if (stopStatus === 'stopping') {
+    return { status, detail: [stageDetails(operation), '正在等待停止确认'].filter(Boolean).join('\n') }
+  }
+  const controlWriteNote = operation?.stage === 'control_write' && operation?.status === 'stop_unconfirmed'
     ? (operation.failureSource === 'native' && operation.failureKind !== 'timeout'
-      ? `${evidence}；control_write 控制记录写入失败（原生调用返回错误）。`
-      : `${evidence}，已进入 control_write；control_write 最终写入结果待核对。`) : '', operation?.error ? `原因：${operation.error}`
-    : operation?.status === 'stopping' ? '正在等待原生停止核验及本次停止凭据。'
-      : '本次停止操作缺少有效最终回执。'].filter(Boolean).join(' · ') }
+      ? '进程已退出，但任务状态回写失败（control_write）'
+      : '进程已退出，状态回写结果待核对（control_write）')
+    : ''
+  return {
+    status,
+    detail: [
+      stageDetails(operation),
+      controlWriteNote,
+      operation?.error ? `原因：${operation.error}` : '未收到停止确认回执',
+    ].filter(Boolean).join('\n'),
+  }
 }
 // UI-only identity/gating. Native absence remains the final start authority.
 export function taskRuntimeTarget(task) {
@@ -81,9 +88,9 @@ export function sameRuntimeIdentity(task, target) {
 export const taskControlSource = task => ['local', 'remote_only'].includes(task?.controlSource)
   ? task.controlSource : 'unknown'
 export const taskMutationIssue = task => taskControlSource(task) === 'remote_only'
-  ? '仅远端登记：当前本地控端无此任务控制权限，请由原 owner 管理；仍可查看任务详情' : ''
+  ? '仅远端登记：当前本地无操作权限，请由原执行端管理（仍可查看详情）' : ''
 export const taskControlLabel = task => taskControlSource(task) === 'local'
-  ? '本控端登记（执行端可为本地或远程）' : taskMutationIssue(task) || '登记来源未提供；操作仍由原 native 任务登记与执行目标匹配'
+  ? '本地控制' : taskMutationIssue(task) || '未知'
 
 export const isCompletedTask = task => ['completed', 'completed_with_errors'].includes(task?.status)
 // Only view-owned admission and known control registration belong here.
@@ -96,39 +103,65 @@ export function taskStartBlockReason(task, { busy = false, stopping = false } = 
 }
 
 export function runtimeDiagnostic(task, observation, now = Date.now()) {
-  if (!observation) return { status: '尚未执行运行检查', detail: '等待首次消费者检查。' }
+  if (!observation) return { status: '未检查', detail: '' }
   const id = typeof task?._id === 'object' ? task._id?.$oid : task?._id
   if (typeof id !== 'string' || !id || observation.taskId !== id || observation.name !== task.name ||
       observation.isRemote !== (task.isRemote === true) ||
       (observation.authProfile !== undefined && observation.authProfile !== (task.auth_profile ?? 'user1')) ||
       (observation.launchAttemptId ?? null) !== (task.launchAttemptId ?? null)) {
-    return { status: '运行检查任务匹配失败', detail: `任务登记与执行目标匹配失败：检查结果的任务 ID、名称、执行主机、账号或启动批次与当前任务存在差异；结果已拒绝。${stageDetails(observation)}` }
+    return {
+      status: '检查不匹配',
+      detail: ['检查结果与当前任务（ID / 名称 / 主机 / 账号 / 启动批次）不匹配，已忽略', stageDetails(observation)].filter(Boolean).join('\n'),
+    }
   }
   if (!Number.isSafeInteger(observation.observedAt) || observation.observedAt <= 0 || observation.observedAt > now) {
-    return { status: '运行检查时间无效', detail: `结果时间戳缺失、无效或位于未来。${stageDetails(observation)}` }
+    return {
+      status: '检查时间无效',
+      detail: ['检查时间戳无效', stageDetails(observation)].filter(Boolean).join('\n'),
+    }
   }
-  if (now - observation.observedAt >= RUNTIME_MAX_AGE) return { status: '运行检查结果已过期',
-    detail: `运行检查快照已达到 ${RUNTIME_MAX_AGE / 1000} 秒有效期。${stageDetails(observation)}${observation.error ? ` · 原因：${observation.error}` : observation.state === 'unknown'
-      ? ` · 原检查诊断：${observation.diagnostic || ''}${observation.raw ? ` · 原始输出：${observation.raw}` : ''}` : ''}` }
+  if (now - observation.observedAt >= RUNTIME_MAX_AGE) {
+    return {
+      status: '检查已过期',
+      detail: [
+        `检查快照已超过 ${RUNTIME_MAX_AGE / 1000} 秒，请重新检查`,
+        stageDetails(observation),
+        observation.error ? `原因：${observation.error}` : '',
+        observation.state === 'unknown' && observation.diagnostic ? observation.diagnostic : '',
+        observation.state === 'unknown' && observation.raw ? `原始输出：\n${observation.raw}` : '',
+      ].filter(Boolean).join('\n'),
+    }
+  }
   const context = stageDetails(observation)
-  if (observation.state === 'checking') return { status: '运行检查进行中', detail: `${context} · 正等待本次检查结果。` }
+  if (observation.state === 'checking') {
+    return { status: '检查中', detail: [context, '正在等待检查结果'].filter(Boolean).join('\n') }
+  }
   if (observation.error) {
     const cause = String(observation.error).replace(/ \(application; execution=[a-z_]+\)$/, '')
     const registryTimeout = /任务(?:身份查询|记录读取|登记读取).*?超时/.test(cause)
     if (registryTimeout) {
       const elapsed = cause.match(/超时（[^）]+）/)?.[0] ?? '超时'
-      return { status: '未能确认（任务记录读取超时）',
-        detail: `任务登记与执行目标匹配阶段 [identity]：任务登记读取链${elapsed}；尚未取得消费者检查结果；任务详情和结果可独立查看。` }
+      return {
+        status: '检查超时（读取记录）',
+        detail: `任务记录读取${elapsed}（阶段 [identity]），暂未获取进程状态`,
+      }
     }
-    return { status: failureKind(cause) === 'timeout' ? '运行检查超时' : '运行检查执行失败',
-      detail: context.includes(cause) ? context : `${context} · 原因：${cause}` }
+    return {
+      status: failureKind(cause) === 'timeout' ? '检查超时' : '检查失败',
+      detail: [context, context.includes(cause) ? '' : `原因：${cause}`].filter(Boolean).join('\n'),
+    }
   }
-  if (observation.state === 'session_absent') return { status: 'tmux会话缺失',
-    detail: `${context} · 已核验目标主机的精确 tmux 会话缺失。暂停结果以操作回执为准。` }
-  if (observation.state === 'not_running') return { status: '未检测到运行消费者',
-    detail: `${context} · 进程检查仅识别到 shell/sleep 或保留的已退出 pane。` }
-  if (observation.state === 'running') return { status: '消费者存活', detail: `${context} · 已识别 Python/uv 消费者进程。` }
-  return { status: '运行检查输出校验失败', detail: `${context} · ${observation.diagnostic || '检查输出缺少可校验的 Python/uv 或 shell/sleep 进程行。'}${observation.raw ? ` · 原始诊断：${observation.raw}` : ''}` }
+  if (observation.state === 'session_absent') return { status: '未运行（无会话）', detail: '未找到对应 tmux 会话' }
+  if (observation.state === 'not_running') return { status: '进程未运行', detail: '会话存在，但无运行中的 Python/uv 进程' }
+  if (observation.state === 'running') return { status: '进程运行中', detail: '已检测到运行中的 Python/uv 进程' }
+  return {
+    status: '检查输出异常',
+    detail: [
+      context,
+      observation.diagnostic || '输出缺少可识别的进程信息',
+      observation.raw ? `原始输出：\n${observation.raw}` : '',
+    ].filter(Boolean).join('\n'),
+  }
 }
 export function regularDispatchState(task, observation, now = Date.now()) {
   const d = observation?.dispatch
@@ -140,41 +173,45 @@ export function regularDispatchState(task, observation, now = Date.now()) {
 }
 export function regularDisplayStatus(task, observation, stopStatus, now = Date.now()) {
   if (isCompletedTask(task) && (!stopStatus || stopStatus === 'paused') &&
-      runtimeDiagnostic(task, observation, now).status === '消费者存活') return '控制记录已完成，但原消费者仍存活'
-  if (stopStatus) return stopStatus === 'stopping' ? '停止执行中' : stopStatus
+      runtimeDiagnostic(task, observation, now).status === '进程运行中') return '已完成（进程仍在运行）'
+  if (stopStatus) return stopStatus === 'stopping' ? '停止中' : stopStatus
   if (isCompletedTask(task) && observation) {
     const diagnostic = runtimeDiagnostic(task, observation, now)
-    return diagnostic.status === '消费者存活' ? '控制记录已完成，但原消费者仍存活' : `${task.status} · ${diagnostic.status}`
+    return diagnostic.status === '进程运行中' ? '已完成（进程仍在运行）' : `${task.status} · ${diagnostic.status}`
   }
   if (['running', 'launching'].includes(task.status) && !observation) {
-    return `${task.status} · 消费者未核验`
+    return task.status === 'running' ? '运行中（未检查）' : '启动中（未检查）'
   }
   if (task.status === 'launching') return runtimeDiagnostic(task, observation, now).status
   if (task.status !== 'running') {
-    const historical = { unknown: '控制记录缺少执行阶段', generation_unknown: '生成结果核验缺少最终回执' }
+    const historical = { unknown: '状态缺失', generation_unknown: '生成待核验' }
     return historical[String(task.status).toLowerCase()] ?? task.status
   }
   const diagnostic = runtimeDiagnostic(task, observation, now)
-  if (diagnostic.status !== '消费者存活') return diagnostic.status
+  if (diagnostic.status !== '进程运行中') return diagnostic.status
   const dispatch = regularDispatchState(task, observation, now)
-  if (dispatch?.submissionState === 'waiting_reconciliation') return '请求结果待核验（派发暂停，消费者存活）'
-  if (dispatch?.submissionState === 'waiting_quota_reset') return '等待配额恢复（派发暂停，消费者存活）'
-  if (dispatch?.submissionState === 'ready') return '消费者存活（可派发）'
-  return task.taskType === 'super' ? 'running' : '消费者存活（缺少有效派发快照）'
+  if (dispatch?.submissionState === 'waiting_reconciliation') return '派发暂停（待核验）'
+  if (dispatch?.submissionState === 'waiting_quota_reset') return '派发暂停（等配额）'
+  if (dispatch?.submissionState === 'ready') return '运行中'
+  return task.taskType === 'super' ? '运行中' : '运行中（无派发状态）'
 }
 export function taskDiagnosticDetails(task, observation, operation, stopStatus, now = Date.now()) {
   const stopped = stopDiagnostic(task, operation, stopStatus)
-  if (stopped) return [stopped.detail, businessDiagnostic(task, observation, now)?.detail].filter(Boolean).join(' · ')
+  if (stopped) return [stopped.detail, businessDiagnostic(task, observation, now)?.detail].filter(Boolean).join('\n')
+  if (stopStatus === 'paused') return businessDiagnostic(task, observation, now)?.detail || ''
   if (!observation) return ''
   const diagnostic = runtimeDiagnostic(task, observation, now)
   const dispatch = regularDispatchState(task, observation, now)
-  const dispatchReason = diagnostic.status === '消费者存活' && task.taskType !== 'super' && !dispatch
+  const dispatchReason = diagnostic.status === '进程运行中' && task.taskType !== 'super' && !dispatch
     ? (observation?.dispatch && now - observation.dispatch.heartbeatAt >= DISPATCH_MAX_AGE
-      ? '派发快照已过期（120 秒）。'
-      : '缺少身份、主机、账号和时效均有效的派发快照。') : ''
-  return [isCompletedTask(task) && diagnostic.status === '消费者存活' ? '控制记录与执行状态矛盾；继续查看原任务，不重复启动。' : '', diagnostic.detail, dispatchReason, businessDiagnostic(task, observation, now)?.detail,
-    !observation?.businessDiagnostic && ['not_running', 'session_absent'].includes(observation?.state)
-      ? '缺少可信的历史业务错误；检查完成仅表示进程检查结束，业务完成及平台终态仍需原回执核验。' : ''].filter(Boolean).join(' · ')
+      ? '派发快照已过期（超过 120 秒）'
+      : '暂未获取到有效派发状态') : ''
+  return [
+    isCompletedTask(task) && diagnostic.status === '进程运行中' ? '任务记录已标记完成，但进程仍在运行，请核对原任务。' : '',
+    diagnostic.detail,
+    dispatchReason,
+    businessDiagnostic(task, observation, now)?.detail,
+  ].filter(Boolean).join('\n')
 }
 export function nextRuntimeExpiry(task, observation, now) {
   if (!Number.isSafeInteger(observation?.observedAt)) return null
@@ -219,18 +256,22 @@ export function businessDiagnostic(task, observation, now = Date.now()) {
   const d = observation.businessDiagnostic
   const current = observation.state === 'running' && d.launchMatched && task.status === 'running' &&
     now - observation.observedAt < RUNTIME_MAX_AGE && now - d.heartbeatAt < DISPATCH_MAX_AGE
-  const label = current && /^(waiting|held|blocked|retry_scheduled|awaiting)/.test(d.recoveryState) ? '当前消费者错误 / 等待原恢复' : current ? '当前启动最近业务错误（恢复状态见详情）' :
-    ['not_running', 'session_absent'].includes(observation.state) ? '最后历史业务错误（未证明退出因果）' :
-      '历史业务错误（当前启动或时效未核验）'
-  return { summary: `${label}：${d.errorClass} · ${safeDiagnosticText(d.reason)}`,
-    detail: [`${label}：${d.errorClass}`, `具体原因：${safeDiagnosticText(d.reason)}`,
-      `发生时间（UTC）：${new Date(d.occurredAt).toISOString()}`, `业务阶段：${d.phase}`,
-      d.timeoutSeconds ? `阶段 timeout 预算：${d.timeoutSeconds} 秒` : '阶段 timeout 预算：原证据未提供',
-      `影响 scope：${d.scope}`, `原恢复状态：${safeDiagnosticText(d.recoveryState)}`,
-      d.nextRetryAt ? `${current && d.nextRetryAt > now ? '原有下次合法重试时间' : '历史重试计划（不是当前重试授权）'}（UTC）：${new Date(d.nextRetryAt).toISOString()}`
-        : '下次合法重试：原证据未提供；诊断不安排重试',
-      `来源：${d.source}${d.sourceDetail ? ` (${safeDiagnosticText(d.sourceDetail)})` : ''} · consumer=${d.consumerRunId} · launch=${d.launchAttemptId ?? '缺失'}`,
-      '进程检查完成不代表业务完成；历史错误不自动证明当前退出原因。'].join(' · ') }
+  const label = current && /^(waiting|held|blocked|retry_scheduled|awaiting)/.test(d.recoveryState) ? '当前业务等待' : current ? '当前最近业务错误' :
+    ['not_running', 'session_absent'].includes(observation.state) ? '最近历史错误' : '历史业务错误'
+  return {
+    summary: `${label}：${d.errorClass} · ${safeDiagnosticText(d.reason)}`,
+    detail: [
+      `${label}：${d.errorClass}`,
+      `原因：${safeDiagnosticText(d.reason)}`,
+      `时间（UTC）：${new Date(d.occurredAt).toISOString()} · 阶段：${d.phase} · 范围：${d.scope}`,
+      d.timeoutSeconds ? `超时预算：${d.timeoutSeconds} 秒` : '',
+      `恢复状态：${safeDiagnosticText(d.recoveryState)}`,
+      d.nextRetryAt
+        ? `${current && d.nextRetryAt > now ? '预计下次重试（UTC）' : '历史重试时间（UTC）'}：${new Date(d.nextRetryAt).toISOString()}`
+        : '',
+      `来源：${d.source}${d.sourceDetail ? ` (${safeDiagnosticText(d.sourceDetail)})` : ''}`,
+    ].filter(Boolean).join('\n'),
+  }
 }
 export function taskDiagnosticSummary(task, observation, now = Date.now()) {
   const business = businessDiagnostic(task, observation, now)
@@ -238,8 +279,8 @@ export function taskDiagnosticSummary(task, observation, now = Date.now()) {
   const runtime = runtimeDiagnostic(task, observation, now)
   if (observation?.error) return `${runtime.status}：${safeDiagnosticText(observation.error)}`
   const dispatch = regularDispatchState(task, observation, now)
-  if (runtime.status === '消费者存活' && dispatch?.submissionReason) return `派发限制：${safeDiagnosticText(dispatch.submissionReason)}`
-  if (['not_running', 'session_absent'].includes(observation?.state)) return '缺少可归因的历史业务错误证据（不根据末条日志推断退出原因）'
+  if (runtime.status === '进程运行中' && dispatch?.submissionReason) return `派发受限：${safeDiagnosticText(dispatch.submissionReason)}`
+  if (['not_running', 'session_absent'].includes(observation?.state)) return '未记录到历史业务错误'
   return ''
 }
 

@@ -81,9 +81,11 @@ async function render(props) {
 test('real card initially renders unconfirmed values, not 0/0/0 or tmux error', async () => {
   const html = await render({ task, taskRuntimeStatus: 'error',
     progress: { success: 0, error: 0, total: 0, stale: true } });
-  assert.match(html, /进度未确认/);
-  assert.match(html, /尚未取得 root 池状态：元数据检查尚未返回有效阶段或研究结果/);
-  assert.match(html, /Roots — ·\s*R0 — \/\s*R1 — \/\s*R2 — \/\s*R3 —/);
+  assert.match(html, /暂无统计数据/);
+  assert.match(html, /尚未获取 Root 池状态/);
+  assert.match(html, /Roots —/);
+  assert.match(html, /R0 — \/\s*R1 — \/\s*R2 — \/\s*R3 —/);
+  assert.match(html, /来源：自动跟踪活跃任务/);
   assert.doesNotMatch(html, /Round.*\/.*3/);
   assert.doesNotMatch(html, /Σ 0|✗ 0|✓ 0|任务状态：error/);
 });
@@ -225,13 +227,13 @@ test('root pool SSR shows independent distribution, origins and more than 180 en
   assert.match(html, /R2 2/);
   assert.match(html, /R3 1/);
   assert.match(html, /regular-a/);
-  assert.match(html, /待slots 1/);
-  assert.match(html, /每 root ≤3阶段 · ≤60\/阶段 · ≤180累计/);
-  assert.match(html, /待完成 190（含等待与待核验结果）/);
+  assert.match(html, /待槽位 1/);
+  assert.match(html, /每 Root 上限：3 轮 × 60 次\/轮（累计 180）/);
+  assert.match(html, /待完成项：190/);
   const { main, details } = sections(html);
   assert.match(main, /Σ 240|Roots 4|regular-a/);
-  assert.doesNotMatch(main, /待slots|无池全局预算|待完成|UNKNOWN/);
-  assert.match(details, /待slots 1/);
+  assert.doesNotMatch(main, /待槽位|待完成项|UNKNOWN/);
+  assert.match(details, /待槽位 1/);
   assert.doesNotMatch(html, /Round|Σ\s*240\s*\/\s*180/);
 });
 
@@ -250,7 +252,7 @@ test('pool identity isolates counts; metadata timeout keeps root distribution vi
 test('legacy campaign has read-only warning and no whole-task round UI', async () => {
   const saved = event({ mode: 'legacy' });
   const html = await render({ task, progress: { stale: false, updated_at: saved.updated_at, priority_campaign: saved } });
-  assert.match(html, /旧 campaign 记录（只读）/);
+  assert.match(html, /旧版记录（只读）/);
   assert.doesNotMatch(html, /Round|R1 1|Roots/);
 });
 
@@ -260,7 +262,7 @@ function sections(html) {
   const match = html.match(/<details\b([^>]*\bclass="runtime-details"[^>]*)>([\s\S]*?)<\/details>/);
   assert.ok(match, 'real card exposes an accessible details disclosure');
   assert.doesNotMatch(match[1], /\bopen(?:\s|=|$)/, 'details are closed by default');
-  assert.match(match[2], /<summary>详情 \/ Details<\/summary>/);
+  assert.match(match[2], /<summary>更多详情<\/summary>/);
   return { main: html.replace(match[0], ''), details: match[2] };
 }
 
@@ -271,7 +273,7 @@ test('per-root switch remains selectable and reflects Priority host, not source 
       progress: { stale: false, updated_at: saved.updated_at, priority_campaign: saved } });
     assert.match(html, new RegExp(`value="${isRemote}"`));
     assert.doesNotMatch(html, /disabled|本地controller/);
-    assert.match(html, /来源执行独立按source_remote，可local\/remote/);
+    assert.match(html, /每 Root 上限：3 轮 × 60 次\/轮（累计 180）/);
     assert.match(html, /regular-a/);
   }
 });
@@ -305,10 +307,9 @@ test('pending/processing totals are not UNKNOWN and all-zero secondary counters 
     for (const value of [/✓ 0/, /✗ 0/, /Σ 60/, /Roots 4/, /R0 0 \/\s*R1 4/, /R2 0/, /R3 0/, /regular-a/]) {
       assert.match(main, value);
     }
-    assert.doesNotMatch(main, /待规划|待反馈|待slots|完成roots|阻塞roots|无池全局预算|冻结配置|source_remote|待完成|UNKNOWN|不是失败|awaiting_consumer/);
-    for (const value of [/待规划 0/, /待反馈 0/, /待slots 0/, /完成roots 0/, /阻塞roots 0/,
-      /每 root ≤3阶段/, /≤60\/阶段/, /≤180累计/, /每 root ≤3阶段 · ≤60\/阶段 · ≤180累计/, /冻结配置/,
-      /source_remote/, /待完成 60/]) assert.match(details, value);
+    assert.doesNotMatch(main, /待规划|待反馈|待槽位|已完成|阻塞roots|无池全局预算|冻结配置|source_remote|待完成项|UNKNOWN|不是失败|awaiting_consumer/);
+    for (const value of [/待规划 0/, /待反馈 0/, /待槽位 0/, /已完成 0/, /阻塞 0/,
+      /每 Root 上限：3 轮 × 60 次\/轮（累计 180）/, /待完成项：60/]) assert.match(details, value);
     assert.doesNotMatch(html, /未完成\/UNKNOWN|不是失败/);
     const { state } = await setupCard({ task, progress: { stale: false, priority_campaign: saved } });
     assert.deepEqual(state.displayProgress.value, saved.counts); // all six raw counters survive
@@ -332,9 +333,13 @@ test('explicit uncertainty/blockers and actual failures remain prominent, not fa
     assert.match(main, /✓ 5/);
     assert.match(main, /✗ 2/);
     assert.match(main, /Σ 60/);
-    assert.match(main, extra.reason ? new RegExp(extra.reason) : extra.status === 'UNKNOWN'
-      ? /研究元数据缺少有效结果及失败原因/ : /阻塞roots 2：请检查来源反馈并更新状态/);
-    if (extra.reason === 'source_consumer_upgrade_required') assert.match(main, /等待来源任务 normal consumer 的 protocol3 支持/);
+    const expectedWarning = extra.reason
+      ? card.formatPriorityReason(extra.reason)
+      : extra.status === 'UNKNOWN'
+        ? '研究状态未知，请刷新状态'
+        : '有 2 个 Root 阻塞，请检查来源反馈';
+    assert.ok(main.includes(expectedWarning), expectedWarning);
+    if (extra.reason === 'source_consumer_upgrade_required') assert.match(main, /来源任务需升级至 protocol3 消费者/);
     assert.doesNotMatch(main, /未完成\/UNKNOWN|53（不是失败）/);
   }
 });
@@ -342,12 +347,12 @@ test('explicit uncertainty/blockers and actual failures remain prominent, not fa
 test('stale/missing/fallback metadata and legacy read-only warning stay outside details', async () => {
   const saved = poolEvent();
   const cases = [
-    [null, /进度未确认/],
-    [{ ...saved, stale: true, last_error: 'registry timeout' }, /registry timeout/],
+    [null, /暂无统计数据/],
+    [{ ...saved, stale: true, last_error: 'registry timeout' }, /同步异常：registry timeout/],
     [{ ...saved, counts: null, stats_confirmed: false, stale: true, reason: 'root_pool_not_registered',
-      last_error: 'selected host registry missing' }, /selected host registry missing/],
-    [{ ...saved, data_source: 'own_task_fallback' }, /仅旧本任务集合（账本未确认）/],
-    [event({ mode: 'legacy' }), /旧 campaign 记录（只读）/],
+      last_error: 'selected host registry missing' }, /同步异常：selected host registry missing/],
+    [{ ...saved, data_source: 'own_task_fallback' }, /当前仅显示旧集合数据/],
+    [event({ mode: 'legacy' }), /旧版记录（只读）/],
   ];
   for (const [payload, warning] of cases) {
     const html = await render({ task, progress: { stale: false, priority_campaign: payload } });
@@ -355,18 +360,18 @@ test('stale/missing/fallback metadata and legacy read-only warning stay outside 
     assert.match(main, warning);
     if (payload?.last_error === 'registry timeout') {
       assert.match(main, /Σ 240/);
-      assert.match(main, /保留上次实际统计/);
+      assert.match(main, /沿用上次统计/);
+      assert.equal((plainText(main).match(/registry timeout/g) || []).length, 1, 'error shown once without duplicating');
     }
   }
 });
 
 test('dynamic source fallback is compact; operation event bindings remain unchanged', async () => {
   const saved = poolEvent({ source_tasks: [] });
-  const { main, details } = sections(await render({ task,
+  const { main } = sections(await render({ task,
     progress: { stale: false, priority_campaign: saved } }));
-  assert.match(main, /来源任务：动态 active regular/);
+  assert.match(main, /来源：自动跟踪活跃任务/);
   assert.doesNotMatch(main, /所选Priority主机control|source_remote/);
-  assert.match(details, /所选Priority主机control同 auth/);
   for (const operation of ['start', 'update', 'pause', 'delete']) {
     assert.ok(source.includes(`@click="$emit('${operation}')"`));
   }
@@ -376,7 +381,7 @@ test('dynamic source fallback is compact; operation event bindings remain unchan
 test('routine explanations never suppress an actual blocker, UNKNOWN state or unfamiliar reason', () => {
   assert.equal(card.priorityRuntimeWarning(poolEvent({ status: 'waiting', reason: 'no_eligible_source_results', blocked: 0 })), null);
   for (const status of ['blocked', 'error', 'failed', 'unknown']) {
-    assert.equal(card.priorityRuntimeWarning(poolEvent({ status, reason: 'awaiting_consumer' })), 'awaiting_consumer');
+    assert.equal(card.priorityRuntimeWarning(poolEvent({ status, reason: 'awaiting_consumer' })), '等待来源任务消费');
   }
   assert.equal(card.priorityRuntimeWarning(poolEvent({ status: 'waiting', reason: 'new_unrecognized_problem' })), 'new_unrecognized_problem');
 });
@@ -386,7 +391,8 @@ test('R0 comes from stage zero immediately before R1/R2/R3 with no duplicate pla
     stage_distribution: { '0': 29, '1': 89, '2': 0, '3': 0 } });
   const { main, details } = sections(await render({ task,
     progress: { stale: false, priority_campaign: saved } }));
-  assert.match(main, /Roots 118 ·\s*R0 29 \/\s*R1 89 \/\s*R2 0 \/\s*R3 0/);
+  assert.match(main, /Roots 118/);
+  assert.match(main, /R0 29 \/\s*R1 89 \/\s*R2 0 \/\s*R3 0/);
   assert.match(main, /Σ 240/);
   assert.match(main, /✓ 50/);
   assert.match(main, /regular-a/);
@@ -409,16 +415,16 @@ test('two real source groups show their own Roots and R0–R3, not duplicated gl
   const saved = groupedEvent();
   const { main, details } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
   const text = plainText(main);
-  assert.match(text, /glb_spread · Roots 118 · R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
-  assert.match(text, /asi_revision · Roots 26 · R0 7 \/ R1 3 \/ R2 8 \/ R3 8/);
-  assert.equal((text.match(/Roots /g) || []).length, 2);
-  assert.doesNotMatch(text, /Roots 144|R0 36|来源任务：|待规划|来源分组未确认/);
+  assert.match(text, /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
+  assert.match(text, /asi_revision · Roots 26 R0 7 \/ R1 3 \/ R2 8 \/ R3 8/);
+  assert.equal((text.match(/Roots/g) || []).length, 2);
+  assert.doesNotMatch(text, /Roots 144|R0 36|来源：|待规划|来源分组待刷新/);
   assert.match(text, /Σ 240/);
   assert.match(text, /✓ 50/);
-  assert.match(plainText(details), /总 Roots 144 · R0 36/);
-  assert.match(plainText(details), /来源执行：glb_spread · local/);
-  assert.match(plainText(details), /来源执行：asi_revision · remote/);
-  assert.doesNotMatch(text, /来源执行：/);
+  assert.match(plainText(details), /总计：144 Roots（R0 36/);
+  assert.match(plainText(details), /来源主机：glb_spread（本地）/);
+  assert.match(plainText(details), /来源主机：asi_revision（远程）/);
+  assert.doesNotMatch(text, /来源主机：/);
   const groups = card.prioritySourceGroups(saved);
   assert.equal(groups[0].root_count, 118);
   assert.equal(groups[1].root_count, 26);
@@ -431,10 +437,10 @@ test('single-source old metadata uses global distribution once without redundant
     stage_distribution: { '0': 29, '1': 89, '2': 0, '3': 0 } });
   const { main } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
   const text = plainText(main);
-  assert.match(text, /glb_spread · Roots 118 · R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
+  assert.match(text, /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
   assert.equal((text.match(/glb_spread/g) || []).length, 1);
-  assert.equal((text.match(/Roots /g) || []).length, 1);
-  assert.doesNotMatch(text, /来源任务：|待规划/);
+  assert.equal((text.match(/Roots/g) || []).length, 1);
+  assert.doesNotMatch(text, /来源：|待规划/);
   assert.equal(card.prioritySourceGroups(saved)[0].source_remote, null); // never assume Priority host
 });
 
@@ -443,7 +449,7 @@ test('single-source metadata displays completed and blocked counts clearly on ma
     stage_distribution: { '0': 0, '1': 10, '2': 38, '3': 3 }, completed: 2, blocked: 51 });
   const { main } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
   const text = plainText(main);
-  assert.match(text, /glb_spread · Roots 53 · R0 0 \/ R1 10 \/ R2 38 \/ R3 3 · 已完结 2 \/ 阻塞 51/);
+  assert.match(text, /glb_spread · Roots 53 R0 0 \/ R1 10 \/ R2 38 \/ R3 3 · 完成 2 \/ 阻塞 51/);
 });
 
 test('single actual source summary overrides old global fallback and is never duplicated', async () => {
@@ -451,10 +457,10 @@ test('single actual source summary overrides old global fallback and is never du
     root_count: 118, stage_distribution: sourceSummaries[0].stage_distribution });
   const { main } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
   const text = plainText(main);
-  assert.match(text, /glb_spread · Roots 118 · R0 29/);
+  assert.match(text, /glb_spread · Roots 118 R0 29/);
   assert.equal((text.match(/glb_spread/g) || []).length, 1);
-  assert.equal((text.match(/Roots /g) || []).length, 1);
-  assert.doesNotMatch(text, /来源任务：|来源分组未确认/);
+  assert.equal((text.match(/Roots/g) || []).length, 1);
+  assert.doesNotMatch(text, /来源：|来源分组待刷新/);
 });
 
 test('old multi-source metadata shows unknown group counts until updated, never assigns aggregate per source', async () => {
@@ -463,11 +469,11 @@ test('old multi-source metadata shows unknown group counts until updated, never 
     const { main, details } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
     const text = plainText(main);
     for (const name of ['glb_spread', 'asi_revision']) {
-      assert.match(text, new RegExp(`${name} · Roots — · R0 — / R1 — / R2 — / R3 —`));
+      assert.match(text, new RegExp(`${name} · Roots — R0 — / R1 — / R2 — / R3 —`));
     }
-    assert.doesNotMatch(text, /Roots 144|Roots 118|Roots 26|R0 36|来源任务：/);
-    assert.match(text, /来源分组未确认，请更新状态/);
-    assert.match(plainText(details), /总 Roots 144 · R0 36/);
+    assert.doesNotMatch(text, /Roots 144|Roots 118|Roots 26|R0 36|来源：/);
+    assert.match(text, /来源分组待刷新/);
+    assert.match(plainText(details), /总计：144 Roots（R0 36/);
     assert.match(text, /Σ 240/); // actual item counts are still confirmed
   }
 });
@@ -479,8 +485,8 @@ test('same source name local/remote groups remain distinct and are not rebound b
     const { main } = sections(await render({ task: { ...task, isRemote },
       progress: { stale: false, priority_campaign: saved } }));
     const text = plainText(main);
-    assert.match(text, /same-source（本地） · Roots 118 · R0 29/);
-    assert.match(text, /same-source（远程） · Roots 26 · R0 7/);
+    assert.match(text, /same-source（本地） · Roots 118 R0 29/);
+    assert.match(text, /same-source（远程） · Roots 26 R0 7/);
     assert.deepEqual(card.prioritySourceGroups(saved).map(group => group.root_count), [118, 26]);
   }
 });
@@ -489,7 +495,7 @@ test('active source without a group is visibly unconfirmed, not assigned another
   const saved = groupedEvent({ source_tasks: ['glb_spread', 'asi_revision', 'new-source'] });
   const { main } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
   const text = plainText(main);
-  assert.match(text, /new-source · Roots — · R0 —/);
+  assert.match(text, /new-source · Roots — R0 —/);
   assert.doesNotMatch(text, /new-source · Roots (144|118|26)/);
 });
 
@@ -520,27 +526,27 @@ test('confirmed empty source summaries mean no roots, not fabricated uncertainty
   const { main } = sections(await render({ task, progress: { stale: false, priority_campaign: saved } }));
   const text = plainText(main);
   for (const name of ['glb_spread', 'asi_revision']) {
-    assert.match(text, new RegExp(`${name} · Roots 0 · R0 0 / R1 0 / R2 0 / R3 0`));
+    assert.match(text, new RegExp(`${name} · Roots 0 R0 0 / R1 0 / R2 0 / R3 0`));
   }
-  assert.doesNotMatch(text, /来源分组未确认|UNKNOWN|待规划/);
+  assert.doesNotMatch(text, /来源分组待刷新|UNKNOWN|待规划/);
 });
 
 test('card labels configured/default scheduling weight compactly with tooltip, not verbose main copy', async () => {
   const { PRIORITY_SCHEDULING_HINT } = await import('../src/utils/taskConfig.js');
   for (const status of ['pending', 'running', 'paused']) {
     for (const priority of [undefined, 1, 2, 7.5, 250]) {
-      const config = { rounds: { enabled: true }, filter_params: { sharpe_th: 1.8 },
+      const config = { rounds: { enabled: true }, filter_params: { sharpe_th: 1.8, fitness_th: 0.8, usage: 'check' },
         ...(priority === undefined ? {} : { priority }) };
       const savedTask = { ...task, status, mission_config: config };
       const { main, details } = sections(await render({ task: savedTask,
         progress: { stale: false, priority_campaign: groupedEvent() } }));
       const text = plainText(main);
-      assert.match(text, new RegExp(`调度优先级 ${priority ?? 1}(?![\\d.])`));
-      assert.equal((text.match(/调度优先级/g) || []).length, 1);
+      assert.match(text, new RegExp(`优先级 ${priority ?? 1}(?![\\d.])`));
+      assert.equal((text.match(/优先级/g) || []).length, 1);
       assert.ok(main.includes(`title="${PRIORITY_SCHEDULING_HINT}"`));
-      assert.doesNotMatch(text, /Filter|Params|数值越大|先任务优先级|不抢占|严格全局|跨机器保证/);
-      assert.match(plainText(details), /Filter Params:/);
-      assert.match(text, /glb_spread · Roots 118 · R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
+      assert.doesNotMatch(text, /筛选条件|Filter|Params|数值越大|不抢占|严格全局|跨机器保证/);
+      assert.match(plainText(details), /筛选条件：Sharpe ≥ 1\.8 · Fitness ≥ 0\.8 · check/);
+      assert.match(text, /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
     }
   }
 });
@@ -551,11 +557,11 @@ test('scheduling weight follows saved config precedence, never runtime/item prio
       priority: 2, [key]: JSON.stringify({ priority: 9, rounds: { enabled: true } }) };
     const { main } = sections(await render({ task: savedTask,
       progress: { stale: false, priority_campaign: groupedEvent({ priority: 2 }) } }));
-    assert.match(plainText(main), /调度优先级 9/);
-    assert.doesNotMatch(plainText(main), /调度优先级 2/);
+    assert.match(plainText(main), /优先级 9/);
+    assert.doesNotMatch(plainText(main), /优先级 2/);
   }
   const html = await render({ task: { ...task, mission_config: undefined }, progress: {} });
-  assert.match(plainText(html), /调度优先级 1/);
+  assert.match(plainText(html), /优先级 1/);
   const { state, props, nextTick } = await setupCard({ task: { ...task,
     mission_config: { priority: 4 }, startConfig: { priority: 99 } }, progress: {} });
   assert.equal(state.priorityConfig.value.priority, 4);
@@ -574,22 +580,21 @@ test('actual SFC SSR keeps paused in header and control line for active/blocked/
         stopConfirmedTaskId: 'id-a', stopConfirmedRemote: true, mission_config: { rounds: { enabled: rounds } } };
       const html = await render({ task: paused, taskRuntimeStatus: 'running',
         progress: { stale: false, success: 7, error: 2, total: 60, priority_campaign: payload } });
-      const { main, details } = payload || rounds ? sections(html) : { main: html, details: '' };
+      const { main, details } = (payload?.pool_id || payload?.root_count != null || rounds) ? sections(html) : { main: html, details: '' };
       const text = plainText(main);
       assert.match(text, /pipeline__priority\s*paused/); // actual header slot, not just helper
-      assert.match(text, /任务状态：paused/);
       assert.doesNotMatch(text, /任务状态：(active|blocked|running|等待root池状态确认)/);
       if (payload || rounds) assert.match(text, /研究状态：/);
       if (payload?.pool_id && payload.counts) {
-        assert.match(text, /glb_spread · Roots 118 · R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
-        assert.match(text, /asi_revision · Roots 26 · R0 7 \/ R1 3 \/ R2 8 \/ R3 8/);
+        assert.match(text, /glb_spread · Roots 118 R0 29 \/ R1 89 \/ R2 0 \/ R3 0/);
+        assert.match(text, /asi_revision · Roots 26 R0 7 \/ R1 3 \/ R2 8 \/ R3 8/);
         assert.match(text, /✓ 50/);
         assert.match(text, /✗ 0/);
         assert.match(text, /Σ 240/);
-        assert.match(plainText(details), /每 root ≤3阶段 · ≤60\/阶段 · ≤180累计/);
-        if (payload.stale) assert.match(text, /registry timeout.*保留上次实际统计/);
+        assert.match(plainText(details), /每 Root 上限：3 轮 × 60 次\/轮（累计 180）/);
+        if (payload.stale) assert.match(text, /同步异常：registry timeout.*沿用上次统计/);
       }
-      if (payload?.mode === 'legacy') assert.match(text, /旧 campaign 记录（只读）/);
+      if (payload?.mode === 'legacy') assert.match(text, /旧版记录（只读）/);
     }
   }
 });
@@ -626,7 +631,7 @@ test('research status is explicitly not liveness; paused-only precedence preserv
   const saved = groupedEvent();
   const html = await render({ task: { ...task, status: 'running' }, taskRuntimeStatus: 'error',
     progress: { stale: false, priority_campaign: saved } });
-  assert.match(plainText(html), /研究状态：active/);
+  assert.match(plainText(html), /pipeline__priority\s*active/);
   assert.equal(card.priorityDisplayStatus(event(), true, 'error'), 'blocked');
   assert.equal(card.priorityDisplayStatus(saved, true, 'error'), 'active');
   assert.equal(card.priorityDisplayStatus(null, true, 'paused'), 'paused');
@@ -647,26 +652,24 @@ test('actual SFC shows projected paused state, never mistakes it or research for
       const { main } = sections(html);
       const text = plainText(main);
       assert.match(text, /pipeline__priority\s*paused/);
-      assert.match(text, /任务状态：paused/);
-      assert.doesNotMatch(text, /任务状态：active|原生停止操作已确认/);
+      assert.doesNotMatch(text, /任务状态：active|已确认停止/);
       if (payload?.counts) { assert.match(text, /✓ 50/); assert.match(text, /Σ 240/); }
     }
   }
 });
 
 test('real SFC SSR and late events keep stopping/unconfirmed above all research states, preserving real counts and groups', async () => {
-  for (const [status, label] of [['stopping', '停止执行中'], ['stop_unconfirmed', '停止执行失败']]) {
+  for (const [status, label] of [['stopping', '停止中'], ['stop_unconfirmed', '停止失败']]) {
     const stopOperation = { _id: 'id-a', name: task.name, isRemote: true, status };
     for (const payload of [groupedEvent(), groupedEvent({ stale: true, last_error: 'registry timeout' }), null]) {
       const html = await render({ task: { ...task, status: 'running' }, stopOperation,
         taskRuntimeStatus: 'running', progress: { stale: false, priority_campaign: payload } });
       const { main } = sections(html);
       assert.match(plainText(main), new RegExp(`pipeline__priority\\s*${label}`));
-      assert.match(plainText(main), new RegExp(`任务状态：${label}`));
-      assert.doesNotMatch(plainText(main), /任务状态：paused|任务状态：active/);
+      assert.doesNotMatch(plainText(main), /pipeline__priority\s*(?:paused|active)/);
       if (payload?.counts) {
         assert.match(plainText(main), /✓ 50.*✗ 0.*Σ 240/);
-        assert.match(plainText(main), /glb_spread · Roots 118 · R0 29/);
+        assert.match(plainText(main), /glb_spread · Roots 118 R0 29/);
       }
     }
     const { hooks, state } = await setupCard({ task: { ...task, status: 'paused' }, stopOperation,
@@ -689,8 +692,8 @@ test('actual card operation prop is identity/host-fenced; list status remains a 
     const html = await render({ task: { ...task, status: 'paused' }, stopOperation: {
       _id: 'id-a', name: task.name, isRemote: true, status: 'stopping', ...extra },
       progress: { stale: false, priority_campaign: groupedEvent() } });
-    assert.match(plainText(html), /任务状态：paused/);
-    assert.doesNotMatch(plainText(html), /任务状态：停止执行中/);
+    assert.match(plainText(html), /pipeline__priority\s*paused/);
+    assert.doesNotMatch(plainText(html), /pipeline__priority\s*停止中/);
   }
   const persisted = { ...task, status: 'paused', stopConfirmedAt: { $date: { $numberLong: String(Date.now()) } },
     stopConfirmedRemote: true, stopConfirmedTaskId: 'id-a' };
@@ -703,7 +706,7 @@ test('actual card operation prop is identity/host-fenced; list status remains a 
 test('research-only paused metadata cannot produce a confirmed paused badge without proof', async () => {
   const html = await render({ task: { ...task, status: 'running' }, taskRuntimeStatus: 'paused',
     progress: { stale: false, priority_campaign: groupedEvent({ status: 'paused' }) } });
-  assert.match(plainText(html), /pipeline__priority\s*研究暂停（非执行状态）/);
+  assert.match(plainText(html), /pipeline__priority\s*研究已暂停/);
   assert.doesNotMatch(plainText(html), /pipeline__priority\s*paused/);
 });
 
@@ -727,32 +730,35 @@ test('actual Priority SFC receives structured consumer diagnostics and displays 
   const current = { ...task, status: 'running' };
   const observation = extra => ({ taskId: 'id-a', name: task.name, isRemote: true, observedAt: Date.now(),
     state: 'unknown', stage: 'process', detail: '核验所有 pane 及消费者进程树', ...extra });
-  for (const [runtime, expected, reason] of [[null, 'running', '未主动查询进程'],
-    [observation({ state: 'checking' }), '运行检查进行中', '核验所有 pane 及消费者进程树'],
-    [observation({ error: '[process] Permission denied: /proc/99/stat；exit=13，未发送停止命令' }), '运行检查执行失败', 'Permission denied: /proc/99/stat；exit=13，未发送停止命令'],
-    [observation({ error: 'SSH 检查超时（15秒）；等待原连接返回，不重启任务' }), '运行检查超时', 'SSH 检查超时（15秒）；等待原连接返回，不重启任务'],
-    [observation({ taskId: 'other' }), '运行检查任务匹配失败', '任务登记与执行目标匹配失败'],
-    [observation({ observedAt: Date.now() - 600000 }), '运行检查结果已过期', '运行检查快照已达到 600 秒有效期'],
+  for (const [runtime, expected, reason] of [
+    [observation({ state: 'checking' }), '检查中', '核验所有 pane 及消费者进程树'],
+    [observation({ error: '[process] Permission denied: /proc/99/stat；exit=13，未发送停止命令' }), '检查失败', 'Permission denied: /proc/99/stat；exit=13，未发送停止命令'],
+    [observation({ error: 'SSH 检查超时（15秒）；等待原连接返回，不重启任务' }), '检查超时', 'SSH 检查超时（15秒）；等待原连接返回，不重启任务'],
+    [observation({ taskId: 'other' }), '检查不匹配', '检查结果与当前任务'],
+    [observation({ observedAt: Date.now() - 600000 }), '检查已过期', '600 秒'],
   ]) {
     const html = await render({ task: current, taskRuntimeStatus: runtime,
       progress: { stale: false, priority_campaign: groupedEvent() } });
     const { main } = sections(html); const text = plainText(main);
-    assert.ok(text.includes(`${runtime ? '消费者检查' : '业务控制状态'}：${expected}`)); assert.ok(text.includes(reason));
+    assert.ok(text.includes(`进程检查：${expected}`)); assert.ok(text.includes(reason));
     if (runtime?.stage) assert.ok(text.includes(`[${runtime.stage}]`));
     assert.match(text, /研究状态：active/);
     assert.match(text, /✓ 50.*✗ 0.*Σ 240/);
     assert.match(text, /glb_spread · Roots 118/);
-    assert.doesNotMatch(text, /消费者检查：(unknown|未知|运行状态未确认)/i);
+    assert.doesNotMatch(text, /进程检查：(unknown|未知|运行状态未确认)/i);
   }
+  const idleHtml = await render({ task: current, taskRuntimeStatus: null,
+    progress: { stale: false, priority_campaign: groupedEvent() } });
+  assert.doesNotMatch(idleHtml, /operation-diagnostics/);
   const operation = { _id: 'id-a', name: task.name, isRemote: true, status: 'stop_unconfirmed',
     stage: 'control_write', failureSource: 'native', detail: '执行退出后回写原控制记录',
     error: '[control_write] 执行退出已核验，但 CAS matched_count=0，目标变化，未写入 paused（完整原因尾部）' };
   const html = await render({ task: current, stopOperation: operation,
     progress: { stale: false, priority_campaign: groupedEvent() } });
   const { main } = sections(html); const text = plainText(main);
-  assert.match(text, /pipeline__priority\s*停止执行失败/);
+  assert.match(text, /pipeline__priority\s*停止失败/);
   assert.ok(text.includes(operation.error)); assert.ok(text.includes('[control_write]'));
-  assert.match(text, /执行退出已核验；control_write 控制记录写入失败/);
+  assert.match(text, /进程已退出，但任务状态回写失败（control_write）/);
   assert.doesNotMatch(text, /pipeline__priority\s*paused|任务状态：paused/);
   assert.match(text, /✓ 50.*✗ 0.*Σ 240/);
 });
@@ -765,12 +771,12 @@ test('Priority structured observations expire via one-shot timer and unmount dis
     progress: { stale: false, priority_campaign: groupedEvent() } });
   try {
     await hooks.mount();
-    assert.equal(state.consumerStatus.value, '消费者存活（缺少有效派发快照）');
+    assert.equal(state.consumerStatus.value, '运行中（无派发状态）');
     t.mock.timers.tick(600000); await nextTick();
-    assert.equal(state.consumerStatus.value, '运行检查结果已过期');
+    assert.equal(state.consumerStatus.value, '检查已过期');
     assert.match(state.diagnosticDetails.value, /600 秒/);
     hooks.unmount(); t.mock.timers.tick(600000); await nextTick();
-    assert.equal(state.consumerStatus.value, '运行检查结果已过期');
+    assert.equal(state.consumerStatus.value, '检查已过期');
   } finally { hooks.unmount(); t.mock.timers.reset(); }
 });
 
@@ -784,8 +790,8 @@ test('actual Priority SFC does not invent a CAS failure after control_write time
       progress: { stale: false, priority_campaign: groupedEvent() } }));
     const text = plainText(main);
     assert.ok(text.includes(operation.error));
-    assert.match(text, /control_write 最终写入结果待核对/);
-    assert.doesNotMatch(text, /控制记录写入失败|pipeline__priority\s*paused/);
+    assert.match(text, /进程已退出，状态回写结果待核对（control_write）/);
+    assert.doesNotMatch(text, /任务状态回写失败|pipeline__priority\s*paused/);
     assert.match(text, /✓ 50.*✗ 0.*Σ 240/);
   }
 });
@@ -797,18 +803,19 @@ test('copy regression: Priority local/remote waiting, failed refresh and existin
     const input = { task: current, progress: { stale: false, priority_campaign: snapshot } };
     const before = JSON.stringify(input);
     const text = plainText(await render(input));
-    assert.match(text, /研究状态：waiting/);
-    assert.match(text, /等待来源任务 normal consumer 的 protocol3 支持/);
+    assert.match(text, /pipeline__priority\s*waiting/);
+    assert.match(text, /来源任务需升级至 protocol3 消费者/);
     assert.match(text, /✓ 50.*✗ 0.*Σ 240/);
-    assert.match(text, /每 root ≤3阶段 · ≤60\/阶段 · ≤180累计/);
-    assert.match(text, /待完成 190（含等待与待核验结果）/);
+    assert.match(text, /每 Root 上限：3 轮 × 60 次\/轮（累计 180）/);
+    assert.match(text, /待完成项：190/);
     assert.doesNotMatch(text, /不是|不代表|不能|不计为|不自动|standalone Consumer|无池全局预算/);
     assert.equal(JSON.stringify(input), before);
     const error = '读取失败：账号不匹配；host=selected；taskId=id-a';
     const failed = { ...snapshot, stats_confirmed: false, counts: null, stale: true, last_error: error };
     const failedText = plainText(await render({ task: current, progress: { stale: true, priority_campaign: failed } }));
     assert.ok(failedText.includes(error));
-    assert.match(failedText, /✓ —.*✗ —.*Σ —（进度未确认）/);
+    assert.match(failedText, /暂无统计数据/);
+    assert.equal((failedText.match(/账号不匹配/g) || []).length, 1, 'error shown once without duplicating');
     const { hooks, state } = await setupCard(input);
     try {
       await hooks.mount();
@@ -831,7 +838,7 @@ test('v4 R3 actual Priority card retains details but fences known remote-only mu
     const html = await renderToString(app);
     const buttons = [...html.matchAll(/<button([^>]*)>([\s\S]*?)<\/button>/g)];
     const byLabel = label => buttons.find(row => row[2].replace(/<[^>]*>/g, '').trim().endsWith(label));
-    assert.equal(byLabel('查看任务详情')[1].includes('disabled'), false);
+    assert.equal(byLabel('详情')[1].includes('disabled'), false);
     for (const label of ['启动', '更新', '停止', '删除']) assert.equal(byLabel(label)[1].includes('disabled'), controlSource === 'remote_only');
     assert.doesNotMatch(html.replace(/<[^>]*>/g, ''), /本控端登记|执行端可为本地或远程|登记来源未提供/);
     if (controlSource === 'remote_only') assert.match(html.replace(/<[^>]*>/g, ''), /仅远端登记/);

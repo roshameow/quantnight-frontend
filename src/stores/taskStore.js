@@ -50,9 +50,9 @@ export function taskStopDisplayStatus(task, operation) {
   if (sameStopTarget(task, operation)) {
     if (operation.status === 'stopping') return 'stopping'
     if (operation.status === 'stop_unconfirmed') {
-      if (operation.failureSource === 'client_disposed') return '停止回执核验中断'
-      if (operation.failureSource === 'receipt_validation') return '停止回执校验失败'
-      return operation.failureKind === 'timeout' ? '停止确认超时' : '停止执行失败'
+      if (operation.failureSource === 'client_disposed') return '停止核验中断'
+      if (operation.failureSource === 'receipt_validation') return '停止回执无效'
+      return operation.failureKind === 'timeout' ? '停止超时' : '停止失败'
     }
     if (operation.status === 'paused' && !isRunningOrRelaunchedAfterPause(task, operation) &&
         validStopReceipt(task, operation.receipt)) return 'paused'

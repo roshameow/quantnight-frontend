@@ -49,8 +49,8 @@ for (const remote of [false, true]) test(`exact successful session absence is no
   assert.equal(observed.error, null);
   assert.equal(validOperationStage({ operation: 'runtime', ...target(remote), requestId: 'request-1', stage: 'session_absent', message: '精确会话不存在' }), true);
   const text = await card('RegularTaskCard', { task: task({ isRemote: remote }), taskRuntimeStatus: observed });
-  assert.match(text, /tmux会话缺失/);
-  assert.doesNotMatch(text, /已暂停|运行状态未确认|停止状态未确认|运行检查执行失败/);
+  assert.match(text, /未运行（无会话）/);
+  assert.doesNotMatch(text, /已暂停|运行状态未确认|停止状态未确认|检查失败/);
 });
 
 test('no-session progress alone, wrong name/host, mixed pane and transport failure never fake paused', () => {
@@ -64,8 +64,8 @@ test('no-session progress alone, wrong name/host, mixed pane and transport failu
 test('Priority root snapshot cannot override an actual successful absent session observation', async () => {
   const observed = manager.normalizeTaskRuntime(target(), `${stage()}\n${absence()}`, stamp);
   const text = await card('PriorityTaskCard', { task: task({ taskType: 'priority', mission_config: { rounds: { enabled: true } } }), taskRuntimeStatus: observed });
-  assert.match(text, /tmux会话缺失/);
-  assert.doesNotMatch(text, /已暂停|尚未取得 root 池状态/);
+  assert.match(text, /未运行（无会话）/);
+  assert.doesNotMatch(text, /已暂停|尚未获取 Root 池状态/);
 });
 
 test('absence-basis stop receipt is scoped, persisted, and never described as orphan PID exit', () => {
@@ -79,7 +79,7 @@ test('absence-basis stop receipt is scoped, persisted, and never described as or
   assert.equal(store.tasks[0].stopConfirmationBasis, 'session_absent');
   assert.equal(taskStopDisplayStatus(store.tasks[0], store.taskStopOperationMap.exact_task), 'paused');
   const detail = stopDiagnostic(store.tasks[0], store.taskStopOperationMap.exact_task, 'paused').detail;
-  assert.match(detail, /tmux会话缺失/); assert.match(detail, /已核验目标主机的精确会话缺失/);
+  assert.match(detail, /已确认停止（目标会话已不存在）/);
   assert.doesNotMatch(detail, /原记录执行进程退出及控制记录写入均匹配/);
   store.clearTaskStop(store.tasks[0]); assert.equal(store.tasks[0].stopConfirmationBasis, undefined);
 });
@@ -98,8 +98,8 @@ for (const file of ['RegularTaskCard', 'PriorityTaskCard']) test(`${file}: diagn
   const match = html.match(/<details\b([^>]*class="operation-diagnostics"[^>]*)>([\s\S]*?)<\/details>/);
   assert.ok(match, 'diagnosis must live in native expandable details');
   assert.doesNotMatch(match[1], /(?:^|\s)open(?:\s|=|$)/, 'must not default open');
-  assert.equal(match[2].match(/<summary[^>]*>(.*?)<\/summary>/s)[1], '运行 / 停止详情');
+  assert.equal(match[2].match(/<summary[^>]*>(.*?)<\/summary>/s)[1], '诊断详情');
   assert.match(match[2].slice(match[2].indexOf('</summary>')), /ssh/);
   assert.match(match[2], /Permission denied：具体连接错误/, 'expanded body must preserve original cause');
-  assert.match(html.slice(0, html.indexOf('<details')), /运行检查执行失败/, 'status badge stays visible outside collapsed content');
+  assert.match(html.slice(0, html.indexOf('<details')), /检查失败/, 'status badge stays visible outside collapsed content');
 });

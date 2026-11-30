@@ -8,7 +8,10 @@
                       autosize
                     />
                   </n-form-item>
-      <n-p v-if="isPriority">{{ PRIORITY_CONFIG_HINT }}</n-p>
+      <details v-if="isPriority" class="config-help">
+        <summary style="cursor: pointer">配置参数说明</summary>
+        <div style="white-space: pre-line; margin-top: 6px; line-height: 1.6; color: #666; font-size: 12px">{{ PRIORITY_CONFIG_HINT }}</div>
+      </details>
     </n-form>
     <template #action>
       <n-button @click="onCancel">取消</n-button>

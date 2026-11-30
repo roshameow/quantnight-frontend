@@ -12,39 +12,9 @@ Before you begin, please ensure your environment is configured correctly.
 
 ### 2. Configuration Management
 
-The application TOML selects `env.working_dir`, UI database/collection names and
-scripts. Connection endpoints remain authoritative in that backend's original
-MongoConfig (private `credentials.yaml`), not legacy TOML URI fields. Settings
-does not replace backend credential/endpoint configuration. Never upload credentials
-or task receipts.
-
-**After explicit macOS runtime enrollment**, GUI and CLI are equal clients of one
-headless task host. A user-level launchd socket starts it on first demand, without
-an open GUI or MCP. Task lists/remote-only cache, diagnostics, operations and
-progress projections belong to that host. Non-task Alpha/data/PNL/correlation
-features retain the original independent GUI data pool.
-
-- Follow the [single build/deployment guide](../crates/taskctl/README.md#runtime-enrollment-and-safe-adoption)
-  and [CLI guide](cli-usage.md). Dragging an app into Applications or editing disk
-  files does not enroll or load a task host.
-- Closing the GUI does not stop the host or runner, or cancel accepted platform
-  requests. Reopening reconnects a client. A lost operation response never permits
-  automatic resend; reconcile original task/generation/launch/business receipts.
-- UI settings keep their original application rules; reopen the GUI for its
-  non-task data configuration. **Restarting only the GUI does not adopt task-host
-  configuration/shared-source changes**. The original deployment owner drains
-  accepted work, explicitly adopts the new host and verifies its loaded identity;
-  do not kill a busy host.
-- GUI task diagnostics require the explicitly selected canonical original AppConfig
-  so the host retains its check_task_status script contract. The original loader
-  still uses MongoConfig endpoint authority. The deployment candidate flag is
-  `--runtime-app-config` (see the single guide), not an AppConfig/URI upload or
-  arbitrary script RPC. backend_root keeps pure CLI semantics. Executable-only
-  schema 2 upgrades retain the selector; stop the old binding safely before
-  publishing any selector change.
-- Schema 1 without runtime enrollment retains the original mode. First-version
-  runtime enrollment is macOS-only; original unenrolled Windows/other paths remain.
-  This is the source contract, not proof that a downloaded release has adopted it.
+- **Connections & Credentials**: The application TOML configures `env.working_dir` (backend root), UI database/collection names, and script mappings. MongoDB endpoints come from the backend's `credentials.yaml` (MongoConfig). Never upload credentials or task receipts.
+- **macOS Background Host**: When runtime enrollment is enabled on macOS, the GUI and CLI share a single headless task host managed by a user-level `launchd` socket. Closing the GUI does not stop running tasks or cancel accepted platform requests; reopening reconnects automatically.
+- **Applying Changes**: UI and non-task data settings reload when restarting the GUI. Changes to backend bindings or shared task-host code require safely draining and upgrading the task host per the [build/deployment guide](../crates/taskctl/README.md#runtime-enrollment-and-safe-adoption); restarting only the GUI does not update the running host.
 
 ---
 
@@ -52,11 +22,19 @@ features retain the original independent GUI data pool.
 
 ### Task Manager
 
-This is the main interface where you can see the list of all created tasks.
+The main page lists all active tasks, grouped into **Regular / Super Tasks** and **Priority Tasks**:
 
-- **View tasks**: The list shows task name, type, status, etc.
-- **Operate tasks**: Each task card provides `Start` / `Pause` / `Delete` action buttons.
-- **Task card progress**: Cards show `✓ success | ✗ failed | Σ total` (format: `normal+priority`). Progress is pushed by the watcher in real time; for isRemote tasks it shows the **remote DB** status.
+- **Regular / Super Task Cards**:
+  - **Status & Progress**: The header badge shows the current task/process state (such as `ready`, `运行中`, `派发暂停（待核验）`, `派发暂停（等配额）`, or `paused`). The progress bar and counters show `✓ success | ✗ error | cancelled | Σ total` (`normal+priority`).
+  - **Diagnostics**: Click `运行诊断` for a read-only process and dispatch check without affecting execution. Diagnostic details, generation errors, and quota info are collapsed inside `诊断详情` when available.
+  - **Actions**: `查看` (opens the details modal), `生成list`, `发送到远程`, `启动`, `暂停`, and `删除` (archives the task while preserving results and receipts).
+
+- **Priority Task Cards**:
+  - **Sources & Root Pool**: Groups root counts, stage distributions (`R0 / R1 / R2 / R3`), and `完成 / 阻塞` counts by source task. The footer shows the `本地/远程` switch, auth profile, and `优先级` tag (hover for scheduling rules).
+  - **Collapsible Details**: Secondary pool counters (`待规划 / 待反馈 / 待槽位`, `待完成项`), source execution hosts, per-root round budgets, and filter criteria are grouped inside the `更多详情` disclosure.
+  - **Configuration Help**: In the `添加Priority任务`, start, and update modals, parameter documentation is collapsed under `配置参数说明`.
+
+- **Task Details Modal**: Click `详情` / `查看` to inspect structured sections for basic info, runtime state, progress counts, and the `taskctl results` pagination command, plus a shortcut to the Data page.
 
 ### Creating New Tasks
 

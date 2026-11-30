@@ -50,18 +50,18 @@ async function render(observation, currentTask = task) {
 }
 
 test('original SFC normalizer to real card/Pinia distinguishes current waiting from exited historical error', async () => {
-  for (const [pane, label] of [[positive, '当前消费者错误 / 等待原恢复'], [negative, '最后历史业务错误（未证明退出因果）']]) {
+  for (const [pane, label] of [[positive, '当前业务等待'], [negative, '最近历史错误']]) {
     const observation = normalize(metadata(), pane);
     assert.equal(observation.state, pane === positive ? 'running' : 'not_running');
     const html = await render(observation);
     const summary = html.match(/<summary[^>]*>(.*?)<\/summary>/s)[1];
-    assert.equal(summary, '运行 / 停止详情');
+    assert.equal(summary, '诊断详情');
     const body = html.slice(html.indexOf('</summary>') + '</summary>'.length);
     assert.ok(body.includes(label)); assert.ok(body.includes('simulation_recovery_phase_timeout'));
     assert.ok(body.includes('original receipt recovery exceeded 300s'));
     assert.doesNotMatch(html, /<details[^>]*\sopen(?:[=>\s])/);
-    for (const text of ['发生时间（UTC）','simulation_recovery_phase','300 秒','accepted_receipts','waiting_original_recovery','✓ 90','✗ 12','Σ 142']) assert.ok(html.includes(text), text);
-    assert.ok(html.includes(pane === positive ? '原有下次合法重试时间' : '历史重试计划'));
+    for (const text of ['时间（UTC）','simulation_recovery_phase','300 秒','accepted_receipts','waiting_original_recovery','✓ 90','✗ 12','Σ 142']) assert.ok(html.includes(text), text);
+    assert.ok(html.includes(pane === positive ? '预计下次重试（UTC）' : '历史重试时间（UTC）'));
   }
 });
 
@@ -85,11 +85,11 @@ test('identity, host, profile, launch, future time and malformed errors are reje
 test('old or launch-unproven evidence stays historical; no fabricated current retry', () => {
   for (const patch of [{ heartbeatAt:now-121000, occurredAt:now-122000 },{ launchMatched:false, launchAttemptId:null }]) {
     const value = businessDiagnostic(task, normalize({ ...metadata(), ...patch }), now);
-    assert.match(value.summary, /历史业务错误/); assert.match(value.detail, /历史重试计划/);
-    assert.doesNotMatch(value.summary, /当前消费者错误/);
+    assert.match(value.summary, /历史业务错误/); assert.match(value.detail, /历史重试时间（UTC）/);
+    assert.doesNotMatch(value.summary, /当前业务等待|当前最近业务错误/);
   }
   const value = businessDiagnostic(task, normalize({ ...metadata(), nextRetryAt:null }), now);
-  assert.match(value.detail, /原证据未提供；诊断不安排重试/);
+  assert.doesNotMatch(value.detail, /重试/);
 });
 
 test('tmux fallback is explicitly historical and secrets/secondary EOF never become cause or process state', async () => {
@@ -97,10 +97,10 @@ test('tmux fallback is explicitly historical and secrets/secondary EOF never bec
     launchMatched:false, launchAttemptId:null, nextRetryAt:null, reason:'budget exceeded mongodb://user:secret@host/db?token=private; password=secret; receipt retained' };
   const observation = normalize(d, negative);
   const html = await render(observation);
-  assert.match(html, /最后历史业务错误/); assert.match(html, /tmux_log/); assert.match(html, /receipt retained/);
+  assert.match(html, /最近历史错误/); assert.match(html, /tmux_log/); assert.match(html, /receipt retained/);
   assert.doesNotMatch(html, /user:secret|token=private|password=secret|host\/db/);
   const fallback = manager.normalizeTaskRuntime(target, negative, now);
-  assert.match(taskDiagnosticSummary(task, fallback, now), /缺少可归因/);
+  assert.match(taskDiagnosticSummary(task, fallback, now), /未记录到历史业务错误/);
   for (const output of [`${negative}\n${marker}{broken}`, `${negative}\n${marker}${JSON.stringify(d)}\n${marker}${JSON.stringify(d)}`,
     `${marker}${JSON.stringify(d)}\n${negative}`, `${negative}\nEOFError: Feishu shutdown`]) {
     const bad = manager.normalizeTaskRuntime(target, output, now);
@@ -114,9 +114,9 @@ test('native retained dead pane is no consumer, keeps historical error, never co
   const observation = normalize(metadata(), dead);
   assert.equal(observation.state, 'not_running');
   const html = await render(observation);
-  assert.match(html, /未检测到运行消费者/);
-  assert.match(html, /最后历史业务错误/);
-  assert.doesNotMatch(html, /当前消费者错误|fixture completed/);
+  assert.match(html, /进程未运行/);
+  assert.match(html, /最近历史错误/);
+  assert.doesNotMatch(html, /当前业务等待|当前最近业务错误|fixture completed/);
 });
 
 
@@ -130,10 +130,10 @@ test('actual original script/fakeOS -> native original runner -> this SFC/Pinia 
     assert.equal(result.state, 'not_running');
     assert.equal(result.businessDiagnostic.source, 'tmux_log');
     const html = await render(result);
-    assert.match(html, /未检测到运行消费者/);
-    assert.equal(html.match(/<summary[^>]*>(.*?)<\/summary>/s)[1], '运行 / 停止详情');
+    assert.match(html, /进程未运行/);
+    assert.equal(html.match(/<summary[^>]*>(.*?)<\/summary>/s)[1], '诊断详情');
     assert.match(html.slice(html.indexOf('</summary>')), /simulation_recovery_phase_timeout/);
-    assert.match(html, /300 秒/); assert.match(html, /最后历史业务错误/);
+    assert.match(html, /300 秒/); assert.match(html, /最近历史错误/);
     assert.doesNotMatch(html, /private|EOFError|fake paused/);
   });
 
@@ -144,9 +144,9 @@ test('session absent card keeps long historical business error inside the closed
   const observation = normalize(error, "❌ Session 'fixture' 不存在 (local)");
   const html = await render(observation);
   const summary = html.match(/<summary[^>]*>(.*?)<\/summary>/s)[1];
-  assert.equal(summary, '运行 / 停止详情');
+  assert.equal(summary, '诊断详情');
   assert.doesNotMatch(html, /<details[^>]*\sopen(?:[=>\s])/);
   assert.match(html.slice(html.indexOf('</summary>')), /simulation_task_error/);
   assert.match(html.slice(html.indexOf('</summary>')), /ValueError during operation/);
-  assert.match(html.slice(0, html.indexOf('<details')), /tmux会话缺失/);
+  assert.match(html.slice(0, html.indexOf('<details')), /未运行（无会话）/);
 });

@@ -104,7 +104,7 @@ test('mixed error, timeout and cancelled items remain separate in the rendered b
   const html = await render(store.tasks[0], store.taskProgressMap.counts);
   const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   assert.match(text, /✓ 1\+0.*✗ 4\+0.*已取消 1\+0.*Σ 14\+0/);
-  assert.match(html, /不代表平台取消或表达式失败/);
+  assert.match(html, /不含取消项/);
   assert.equal(store.taskProgressMap.counts.error + store.taskProgressMap.counts.cancelled, 5);
 });
 

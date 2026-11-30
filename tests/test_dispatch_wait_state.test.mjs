@@ -29,9 +29,9 @@ const task = (patch = {}) => ({ _id: { $oid: id }, name: target.name, isRemote: 
 const positive = '✅ Pane 0 (pid=21733) is running: python3.12';
 const negative = '❌ Pane 0 (pid=21733) is running: bash';
 const marker = 'QUANTNIGHT_DISPATCH_STATE ';
-const wait = '请求结果待核验（派发暂停，消费者存活）';
-const quotaWait = '等待配额恢复（派发暂停，消费者存活）';
-const unknownDispatch = '消费者存活（缺少有效派发快照）';
+const wait = '派发暂停（待核验）';
+const quotaWait = '派发暂停（等配额）';
+const unknownDispatch = '运行中（无派发状态）';
 const meta = (state = 'waiting_reconciliation', now = Date.now()) => ({ schemaVersion: 1, ...target,
   submissionState: state,
   submissionReason: state === 'ready' ? null : state === 'waiting_quota_reset'
@@ -62,7 +62,7 @@ function preserved(text, showsConcurrency = true) {
 }
 
 test('actual native-string normalization keeps process truth and separates reconciliation, quota reset and ready', async () => {
-  for (const [state, label] of [['waiting_reconciliation', wait], ['waiting_quota_reset', quotaWait], ['ready', '消费者存活（可派发）']]) {
+  for (const [state, label] of [['waiting_reconciliation', wait], ['waiting_quota_reset', quotaWait], ['ready', '运行中']]) {
     const runtime = observation(meta(state));
     assert.equal(runtime.raw, positive); // legacy Priority consumers never see suffix
     assert.equal(runtime.state, 'running');
@@ -72,9 +72,9 @@ test('actual native-string normalization keeps process truth and separates recon
     assert.ok(html.includes(label)); preserved(html);
     assert.doesNotMatch(html, /regular-source running|配额耗尽|quota exhausted|paused|stopping/);
     assert.equal(JSON.stringify(runtime), before);
-    assert.match(html, /重置时间（UTC）: \d{4}-\d\d-\d\dT/);
+    assert.match(html, /配额重置（UTC）：\d{4}-\d\d-\d\dT/);
     if (state === 'waiting_reconciliation') {
-      assert.match(html, /上次配额（未核验）: 3965\/5000/);
+      assert.match(html, /上次配额（未核验）：3965\/5000/);
       assert.ok(!html.includes(quotaWait));
     }
   }
@@ -84,14 +84,14 @@ test('actual native-string normalization keeps process truth and separates recon
 });
 
 test('valid wait metadata never masks absent/unknown process, empty output, timeout or permission/startup errors', async () => {
-  for (const [process, error, label] of [[negative, null, '未检测到运行消费者'], ['', null, '运行检查输出校验失败'],
-    [positive + '\nPermission denied', null, '运行检查输出校验失败'], ['SSH timeout', null, '运行检查输出校验失败'],
-    [positive.replace('pid=21733', 'pid=0'), null, '运行检查输出校验失败'],
-    [positive, 'Native timed out', '运行检查超时'], [positive, 'script_config failed', '运行检查执行失败']]) {
+  for (const [process, error, label] of [[negative, null, '进程未运行'], ['', null, '检查输出异常'],
+    [positive + '\nPermission denied', null, '检查输出异常'], ['SSH timeout', null, '检查输出异常'],
+    [positive.replace('pid=21733', 'pid=0'), null, '检查输出异常'],
+    [positive, 'Native timed out', '检查超时'], [positive, 'script_config failed', '检查失败']]) {
     const html = await render(observation(meta(), process, Date.now(), error));
     assert.ok(html.includes(label)); preserved(html);
     assert.ok(!html.includes(wait)); assert.ok(!html.includes(quotaWait));
-    assert.doesNotMatch(html, /消费者存活|重置时间|上次配额|配额耗尽|paused/);
+    assert.doesNotMatch(html, /配额重置|上次配额|配额耗尽|paused/);
   }
 });
 
@@ -110,7 +110,7 @@ test('empty, malformed, stale/future, fake identity/profile/PID/run/quota never 
     assert.equal(runtime.state, 'running'); assert.equal(runtime.dispatch, null, JSON.stringify(patch));
     assert.equal(card.regularDisplayStatus(task(), runtime, null, now), unknownDispatch);
     const exited = observation({ ...meta('waiting_reconciliation', now), ...patch }, negative, now);
-    assert.equal(card.regularDisplayStatus(task(), exited, null, now), '未检测到运行消费者');
+    assert.equal(card.regularDisplayStatus(task(), exited, null, now), '进程未运行');
   }
   for (const raw of [`${positive}\n${marker}{broken`, `${positive}\n${marker}{}`, `${positive}\n${marker}null`,
     wire() + '\n' + marker + JSON.stringify(meta()), `${marker}${JSON.stringify(meta())}\n${positive}`]) {
@@ -121,12 +121,12 @@ test('empty, malformed, stale/future, fake identity/profile/PID/run/quota never 
 
 test('stop lifecycle wins over dispatch pause and metadata cannot serve as stop proof', async () => {
   const runtime = observation();
-  for (const [status, label] of [['stopping', '停止执行中'], ['stop_unconfirmed', '停止执行失败'], ['paused', 'paused']]) {
+  for (const [status, label] of [['stopping', '停止中'], ['stop_unconfirmed', '停止失败'], ['paused', 'paused']]) {
     const stopOperation = { _id: id, name: target.name, isRemote: true, status,
       receipt: { confirmed: true, taskId: id, taskName: target.name, isRemote: true, stopConfirmedAt: Date.now() } };
     const html = await render(runtime, { stopOperation, ...(status === 'paused' ? { task: task({ status }) } : {}) });
     assert.ok(html.includes(label)); assert.ok(!html.includes(wait));
-    assert.doesNotMatch(html, /消费者存活|重置时间|上次配额/); preserved(html, status !== 'paused');
+    assert.doesNotMatch(html, /配额重置|上次配额/); preserved(html, status !== 'paused');
   }
   for (const [input, label] of [[task({ status: 'paused' }), 'paused'],
     [task({ status: 'paused', stopConfirmedAt: Date.now(), stopConfirmedTaskId: id, stopConfirmedRemote: true }), 'paused']]) {
@@ -138,12 +138,12 @@ test('stop lifecycle wins over dispatch pause and metadata cannot serve as stop 
 test('ID/host/profile replacement and old observation expiry fences still win over fresh capability', () => {
   const now = Date.now(); const runtime = observation(meta('waiting_reconciliation', now), positive, now);
   for (const patch of [{ _id: 'other' }, { name: 'other' }, { isRemote: false }, { auth_profile: 'user2' }]) {
-    assert.equal(card.regularDisplayStatus(task(patch), runtime, null, now), '运行检查任务匹配失败');
+    assert.equal(card.regularDisplayStatus(task(patch), runtime, null, now), '检查不匹配');
   }
   const old = { ...runtime, observedAt: now - card.REGULAR_RUNTIME_MAX_AGE };
-  assert.equal(card.regularDisplayStatus(task(), old, null, now), '运行检查结果已过期');
+  assert.equal(card.regularDisplayStatus(task(), old, null, now), '检查已过期');
   assert.equal(card.regularDisplayStatus(task(), runtime, null, now + manager.DISPATCH_MAX_AGE), unknownDispatch);
-  assert.equal(card.regularDisplayStatus(task({ taskType: 'super' }), runtime, null, now), 'running');
+  assert.equal(card.regularDisplayStatus(task({ taskType: 'super' }), runtime, null, now), '运行中');
 });
 
 function mount(props) {
@@ -166,13 +166,13 @@ test('mounted real SFC expires dispatch heartbeat at 120s then process cache at 
     assert.ok(mounted.text().includes(wait));
     t.mock.timers.tick(manager.DISPATCH_MAX_AGE - 1); await nextTick(); assert.ok(mounted.text().includes(wait));
     t.mock.timers.tick(1); await nextTick(); assert.ok(mounted.text().includes(unknownDispatch));
-    assert.doesNotMatch(mounted.text(), /重置时间|上次配额/);
+    assert.doesNotMatch(mounted.text(), /配额重置|上次配额/);
     t.mock.timers.tick(card.REGULAR_RUNTIME_MAX_AGE - manager.DISPATCH_MAX_AGE); await nextTick();
-    assert.match(mounted.text(), /运行检查结果已过期/); assert.doesNotMatch(mounted.text(), /regular-source 消费者存活|可派发|派发暂停，消费者存活/); preserved(mounted.text());
-    for (const [state, label] of [['waiting_reconciliation', wait], ['waiting_quota_reset', quotaWait], ['ready', '消费者存活（可派发）']]) {
+    assert.match(mounted.text(), /检查已过期/); assert.doesNotMatch(mounted.text(), /regular-source 运行中|派发暂停/); preserved(mounted.text());
+    for (const [state, label] of [['waiting_reconciliation', wait], ['waiting_quota_reset', quotaWait], ['ready', '运行中']]) {
       props.taskRuntimeStatus = observation(meta(state)); await nextTick(); assert.ok(mounted.text().includes(label)); preserved(mounted.text());
     }
-    props.taskRuntimeStatus = observation(meta(), negative); await nextTick(); assert.match(mounted.text(), /未检测到运行消费者/);
+    props.taskRuntimeStatus = observation(meta(), negative); await nextTick(); assert.match(mounted.text(), /进程未运行/);
   } finally { mounted.stop(); t.mock.timers.reset(); }
 });
 

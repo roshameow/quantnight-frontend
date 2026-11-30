@@ -12,22 +12,22 @@
       <n-form-item label="Auth Profile">
         <n-input v-model:value="form.authProfile" placeholder="user1" />
       </n-form-item>
-      <n-form-item label="Priority 运行主机（独立于 root 来源执行主机）">
+      <n-form-item label="运行位置">
         <n-switch v-model:value="form.isRemote">
           <template #checked>远程</template>
           <template #unchecked>本地</template>
         </n-switch>
       </n-form-item>
-      <n-p>
-        使用内置 pipeline 模板，任务名称可自定义。
-        创建时注册任务并保存配置；通过启动按钮运行。默认持续接收所选Priority主机control注册表中同账号的活跃 regular 任务真实成功结果（来源按immutable source_remote独立执行），
-        前端仅启动和监控，生成在所选运行主机执行，每个 root 独立3阶段（每阶段≤60、累计≤180）。
-        可在 JSON 中设置 source_tasks 过滤来源；省略则动态选择活跃来源。
+      <n-p depth="3">
+        使用内置 pipeline 模板自动精炼活跃普通任务中的达标 Alpha，启动后按配置持续运行。
       </n-p>
-      <n-form-item label="配置 JSON（高级：模板开关、参数与预算）">
+      <n-form-item label="配置 JSON">
         <n-input type="textarea" v-model:value="form.configText" :autosize="{ minRows: 10, maxRows: 24 }" />
       </n-form-item>
-      <n-p>{{ PRIORITY_CONFIG_HINT }}</n-p>
+      <details class="config-help">
+        <summary style="cursor: pointer">配置参数说明</summary>
+        <div style="white-space: pre-line; margin-top: 6px; line-height: 1.6; color: #666; font-size: 12px">{{ PRIORITY_CONFIG_HINT }}</div>
+      </details>
     </n-form>
     <template #action>
       <n-button @click="showModal = false">取消</n-button>

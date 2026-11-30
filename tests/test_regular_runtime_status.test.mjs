@@ -52,18 +52,18 @@ function assertPreserved(html, expectedName = 'glb_spread', showsConcurrency = t
 }
 
 test('real regular SFC SSR: initial business running needs no PID observation; fresh positive, bash-only and unknown are distinct', async () => {
-  for (const [runtime, label] of [[null, 'running · 消费者未核验'], [observation(), '消费者存活（缺少有效派发快照）'],
-    [observation({ state: 'not_running', raw: '❌ Pane 0 (pid=21733) is running: bash' }), '未检测到运行消费者'],
-    [observation({ state: 'unknown' }), '运行检查输出校验失败'], [observation({ state: 'checking' }), '运行检查进行中'],
-    [observation({ state: 'paused' }), '运行检查输出校验失败']]) {
+  for (const [runtime, label] of [[null, '运行中（未检查）'], [observation(), '运行中（无派发状态）'],
+    [observation({ state: 'not_running', raw: '❌ Pane 0 (pid=21733) is running: bash' }), '进程未运行'],
+    [observation({ state: 'unknown' }), '检查输出异常'], [observation({ state: 'checking' }), '检查中'],
+    [observation({ state: 'paused' }), '检查输出异常']]) {
     const input = { task: task(), progress, taskRuntimeStatus: runtime };
     const before = JSON.stringify(input);
     const html = await render(input);
     assert.match(plain(html), new RegExp(`glb_spread ${label}`));
     assertPreserved(html);
     assert.equal(JSON.stringify(input), before);
-    if (label !== '消费者存活（缺少有效派发快照）') assert.doesNotMatch(plain(html), /glb_spread 消费者存活（缺少有效派发快照）/);
-    if (runtime) assert.doesNotMatch(plain(html), /glb_spread running/);
+    if (label !== '运行中（无派发状态）') assert.doesNotMatch(plain(html), /glb_spread 运行中（无派发状态）/);
+    if (runtime) assert.doesNotMatch(plain(html), /glb_spread 运行中（未检查）/);
     assert.doesNotMatch(plain(html), /paused|任务完成|启动成功/);
   }
 });
@@ -74,19 +74,19 @@ test('freshness and identity boundary rejects stale, future, invalid and wrong t
     { observedAt: now - card.REGULAR_RUNTIME_MAX_AGE }, { observedAt: now + 60000 },
     { observedAt: -1 }, { observedAt: null }, { observedAt: NaN }, { observedAt: '123' }]) {
     const runtime = observation(patch);
-    const expected = ['taskId', 'name', 'isRemote'].some(key => key in patch) ? '运行检查任务匹配失败'
-      : typeof patch.observedAt === 'number' && patch.observedAt > 0 && patch.observedAt <= now ? '运行检查结果已过期' : '运行检查时间无效';
+    const expected = ['taskId', 'name', 'isRemote'].some(key => key in patch) ? '检查不匹配'
+      : typeof patch.observedAt === 'number' && patch.observedAt > 0 && patch.observedAt <= now ? '检查已过期' : '检查时间无效';
     assert.equal(card.regularDisplayStatus(task(), runtime, null, now), expected);
     const html = await render({ task: task(), progress, taskRuntimeStatus: runtime });
     assert.ok(plain(html).includes(`glb_spread ${expected}`));
     assertPreserved(html);
   }
-  assert.equal(card.regularDisplayStatus(task(), observation({ observedAt: now - card.REGULAR_RUNTIME_MAX_AGE + 1 }), null, now), '消费者存活（缺少有效派发快照）');
+  assert.equal(card.regularDisplayStatus(task(), observation({ observedAt: now - card.REGULAR_RUNTIME_MAX_AGE + 1 }), null, now), '运行中（无派发状态）');
 });
 
 test('actual regular SFC SSR honors stop lifecycle and projected pause status above positive or missing consumer evidence', async () => {
   for (const runtime of [null, observation(), observation({ state: 'not_running' }), observation({ state: 'unknown' })]) {
-    for (const [status, label] of [['stopping', '停止执行中'], ['stop_unconfirmed', '停止执行失败'], ['paused', 'paused']]) {
+    for (const [status, label] of [['stopping', '停止中'], ['stop_unconfirmed', '停止失败'], ['paused', 'paused']]) {
       const stopOperation = { _id: 'regular-id', name: 'glb_spread', isRemote: false, status,
         receipt: { confirmed: true, taskId: 'regular-id', taskName: 'glb_spread', isRemote: false, stopConfirmedAt: Date.now() } };
       const html = await render({ task: task(status === 'paused' ? { status } : {}), taskRuntimeStatus: runtime, progress, stopOperation });
@@ -108,7 +108,7 @@ test('static ready state and mismatched stop operations cannot imply stopped or 
   for (const patch of [{ _id: 'other' }, { name: 'other' }, { isRemote: true }]) {
     const html = await render({ task: task(), taskRuntimeStatus: observation({ state: 'not_running' }),
       stopOperation: { _id: 'regular-id', name: 'glb_spread', isRemote: false, status: 'stopping', ...patch } });
-    assert.match(plain(html), /glb_spread 未检测到运行消费者/);
+    assert.match(plain(html), /glb_spread 进程未运行/);
     assert.doesNotMatch(plain(html), /stopping|paused/);
   }
 });
@@ -141,24 +141,24 @@ test('mounted real card updates evidence/status without losing counters/config a
   const props = reactive({ task: task(), progress: { ...progress }, taskRuntimeStatus: null, stopOperation: null });
   const mounted = memoryMount(props);
   try {
-    assert.match(mounted.text(), /glb_spread running/);
-    for (const [runtime, label] of [[observation(), '消费者存活（缺少有效派发快照）'],
-      [observation({ state: 'not_running' }), '未检测到运行消费者'],
-      [observation({ state: 'unknown' }), '运行检查输出校验失败'], [observation(), '消费者存活（缺少有效派发快照）']]) {
+    assert.match(mounted.text(), /glb_spread 运行中（未检查）/);
+    for (const [runtime, label] of [[observation(), '运行中（无派发状态）'],
+      [observation({ state: 'not_running' }), '进程未运行'],
+      [observation({ state: 'unknown' }), '检查输出异常'], [observation(), '运行中（无派发状态）']]) {
       props.taskRuntimeStatus = runtime;
       await nextTick();
       assert.match(mounted.text(), new RegExp(`glb_spread ${label}`));
       assertPreserved(mounted.text());
     }
     props.task = task({ _id: 'replacement' }); await nextTick();
-    assert.match(mounted.text(), /glb_spread 运行检查任务匹配失败/);
+    assert.match(mounted.text(), /glb_spread 检查不匹配/);
     props.task = task({ isRemote: true }); await nextTick();
-    assert.match(mounted.text(), /glb_spread 运行检查任务匹配失败/);
+    assert.match(mounted.text(), /glb_spread 检查不匹配/);
     props.task = task();
     props.stopOperation = { _id: 'regular-id', name: 'glb_spread', isRemote: false, status: 'stop_unconfirmed' };
     await nextTick();
     props.taskRuntimeStatus = observation(); await nextTick();
-    assert.match(mounted.text(), /glb_spread 停止执行失败/);
+    assert.match(mounted.text(), /glb_spread 停止失败/);
   } finally { mounted.stop(); }
 });
 
@@ -183,12 +183,12 @@ test('actual TaskManager SFC SSR wires regular stop operation and pending runtim
     .replace(/import (\w+) from "[^"\n]+\.vue";/g, 'const $1 = { render: () => null };');
   const module = await import(`data:text/javascript;base64,${Buffer.from(manager).toString('base64')}`);
   const renderManager = () => renderToString(configure(createSSRApp(module.default)));
-  assert.match(plain(await renderManager()), /glb_spread running/);
+  assert.match(plain(await renderManager()), /glb_spread 运行中（未检查）/);
   const operation = store.beginTaskStop(task());
-  assert.match(plain(await renderManager()), /glb_spread 停止执行中/);
+  assert.match(plain(await renderManager()), /glb_spread 停止中/);
   store.markTaskStopUnconfirmed(task(), operation, 'native timeout');
   const html = await renderManager();
-  assert.match(plain(html), /glb_spread 停止确认超时/);
+  assert.match(plain(html), /glb_spread 停止超时/);
   assert.match(plain(html), /✓ 7\+4.*✗ 2\+1.*Σ 80\+20/);
 });
 
@@ -198,27 +198,27 @@ test('mounted positive badge expires without any new props or native polling and
   const props = reactive({ task: task(), taskRuntimeStatus: observation(), progress });
   const mounted = memoryMount(props);
   try {
-    assert.match(mounted.text(), /glb_spread 消费者存活（缺少有效派发快照）/);
+    assert.match(mounted.text(), /glb_spread 运行中（无派发状态）/);
     t.mock.timers.tick(card.REGULAR_RUNTIME_MAX_AGE - 1); await nextTick();
-    assert.match(mounted.text(), /glb_spread 消费者存活（缺少有效派发快照）/);
+    assert.match(mounted.text(), /glb_spread 运行中（无派发状态）/);
     t.mock.timers.tick(1); await nextTick();
-    assert.match(mounted.text(), /glb_spread 运行检查结果已过期/);
+    assert.match(mounted.text(), /glb_spread 检查已过期/);
     assertPreserved(mounted.text());
     props.taskRuntimeStatus = observation(); await nextTick();
-    assert.match(mounted.text(), /glb_spread 消费者存活（缺少有效派发快照）/);
+    assert.match(mounted.text(), /glb_spread 运行中（无派发状态）/);
   } finally { mounted.stop(); t.mock.timers.reset(); }
 });
 
 test('actual Regular/Super SFC body shows full stage and failure reasons, not merely tooltip/toast or renamed unknown', async () => {
   for (const taskType of ['regular', 'super']) {
     for (const [runtime, label, cause] of [
-      [null, 'running', '运行诊断（只读，可选）'],
-      [observation({ state: 'checking', stage: 'ssh', detail: 'SSH 正在握手' }), '运行检查进行中', 'SSH 正在握手'],
-      [observation({ state: 'unknown', stage: 'process', detail: '枚举后代进程', error: '[process] /proc/341/status Permission denied；退出码=13' }), '运行检查执行失败', '/proc/341/status Permission denied；退出码=13'],
-      [observation({ state: 'unknown', stage: 'tmux', detail: '正在枚举精确会话', error: '15 秒检查超时：tmux 未返回；保留原回执' }), '运行检查超时', '15 秒检查超时：tmux 未返回；保留原回执'],
-      [observation({ taskId: 'old-id', stage: 'identity', detail: '核对身份' }), '运行检查任务匹配失败', '任务登记与执行目标匹配失败'],
-      [observation({ observedAt: Date.now() - card.REGULAR_RUNTIME_MAX_AGE, stage: 'complete', detail: '旧进程快照' }), '运行检查结果已过期', '旧进程快照'],
-      [observation({ state: 'unknown', stage: 'complete', detail: '枚举返回', raw: 'SSH banner\nPermission denied: actual output' }), '运行检查输出校验失败', 'Permission denied: actual output'],
+      [null, '运行中（未检查）', '运行诊断'],
+      [observation({ state: 'checking', stage: 'ssh', detail: 'SSH 正在握手' }), '检查中', 'SSH 正在握手'],
+      [observation({ state: 'unknown', stage: 'process', detail: '枚举后代进程', error: '[process] /proc/341/status Permission denied；退出码=13' }), '检查失败', '/proc/341/status Permission denied；退出码=13'],
+      [observation({ state: 'unknown', stage: 'tmux', detail: '正在枚举精确会话', error: '15 秒检查超时：tmux 未返回；保留原回执' }), '检查超时', '15 秒检查超时：tmux 未返回；保留原回执'],
+      [observation({ taskId: 'old-id', stage: 'identity', detail: '核对身份' }), '检查不匹配', '检查结果与当前任务'],
+      [observation({ observedAt: Date.now() - card.REGULAR_RUNTIME_MAX_AGE, stage: 'complete', detail: '旧进程快照' }), '检查已过期', '旧进程快照'],
+      [observation({ state: 'unknown', stage: 'complete', detail: '枚举返回', raw: 'SSH banner\nPermission denied: actual output' }), '检查输出异常', 'Permission denied: actual output'],
     ]) {
       const html = await render({ task: task({ taskType }), progress, taskRuntimeStatus: runtime });
       const body = html.replace(/<[^>]*>/g, ' ');
@@ -231,9 +231,9 @@ test('actual Regular/Super SFC body shows full stage and failure reasons, not me
       stage: 'control_write', failureSource: 'native', detail: '原任务 ID/名称/主机 CAS 回写',
       error: '[control_write] 执行退出已核验，但 matched_count=0；身份变化，不能写入 paused；无自动重试' };
     const html = await render({ task: task({ taskType }), progress, taskRuntimeStatus: observation(), stopOperation: operation });
-    assert.match(plain(html), /glb_spread 停止执行失败/);
+    assert.match(plain(html), /glb_spread 停止失败/);
     assert.ok(html.includes('[control_write]')); assert.ok(html.includes(operation.error));
-    assert.match(plain(html), /执行退出已核验；control_write 控制记录写入失败/);
+    assert.match(plain(html), /进程已退出，但任务状态回写失败（control_write）/);
     assert.doesNotMatch(plain(html), /glb_spread paused/);
     assertPreserved(html);
   }
@@ -273,12 +273,12 @@ test('actual TaskManager -> actual Priority SFC passes structured runtime diagno
   const manager = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
   const renderManager = () => renderToString(configure(createSSRApp(manager.default)));
   let text = plain(await renderManager());
-  assert.match(text, /消费者检查：运行检查执行失败/);
+  assert.match(text, /进程检查：检查失败/);
   assert.ok(text.includes(runtime.error)); assert.ok(text.includes('[ssh]'));
   const operation = store.beginTaskStop(store.tasks[0]);
   store.markTaskStopUnconfirmed(store.tasks[0], operation, '[control_write] 执行退出已核验但写入失败：matched_count=0（CAS完整原因）');
   text = plain(await renderManager());
-  assert.match(text, /glb_spread 停止执行失败/);
+  assert.match(text, /glb_spread 停止失败/);
   assert.match(text, /\[control_write\].*matched_count=0（CAS完整原因）/);
   assert.match(text, /✓ 11.*✗ 3.*Σ 100/);
   assert.doesNotMatch(text, /glb_spread paused/);
@@ -288,8 +288,7 @@ test('projected paused status without a current receipt does not claim proof or 
   const text = plain(await render({ task: task({ status: 'paused', stopConfirmationBasis: 'session_absent',
     stopConfirmedTaskId: 'old-id' }) }));
   assert.match(text, /glb_spread paused/);
-  assert.match(text, /任务列表显示已暂停；不是本次停止操作的回执/);
-  assert.doesNotMatch(text, /已核验目标主机的精确会话缺失/);
+  assert.doesNotMatch(text, /已确认停止|目标会话已不存在/);
 });
 
 test('actual Regular SFC shows control_write timeout/disposal as missing final evidence, not a definitive CAS failure', async () => {
@@ -300,8 +299,8 @@ test('actual Regular SFC shows control_write timeout/disposal as missing final e
       error: failureSource === 'client_disposed' ? '页面已离开，最终停止回执尚未收到' : '[control_write] 等待最终停止回执超时；写入结果尚未观测' };
     const text = plain(await render({ task: task(), stopOperation: operation, progress }));
     assert.ok(text.includes(operation.error));
-    assert.match(text, /执行退出已核验，已进入 control_write；control_write 最终写入结果待核对/);
-    assert.doesNotMatch(text, /控制记录写入失败|glb_spread paused/);
+    assert.match(text, /进程已退出，状态回写结果待核对（control_write）/);
+    assert.doesNotMatch(text, /任务状态回写失败|glb_spread paused/);
     assertPreserved(text);
   }
 });
@@ -311,18 +310,18 @@ test('copy regression: local/remote checks preserve facts, raw failures, existin
     const current = task({ isRemote });
     const snapshot = patch => observation({ isRemote, stage: 'process', detail: '核验进程', ...patch });
     for (const [runtime, label, detail, color] of [
-      [snapshot({ state: 'checking' }), '运行检查进行中', '正等待本次检查结果。', 'warning'],
-      [snapshot({}), '消费者存活（缺少有效派发快照）', '已识别 Python/uv 消费者进程。', 'warning'],
-      [snapshot({ state: 'session_absent' }), 'tmux会话缺失', '已核验目标主机的精确 tmux 会话缺失。', 'warning'],
-      [snapshot({ state: 'unknown', raw: '' }), '运行检查输出校验失败', '检查输出缺少可校验的 Python/uv 或 shell/sleep 进程行。', 'error'],
-      [snapshot({ authProfile: 'other' }), '运行检查任务匹配失败', '任务登记与执行目标匹配失败：检查结果的任务 ID、名称、执行主机、账号或启动批次与当前任务存在差异', 'error'],
+      [snapshot({ state: 'checking' }), '检查中', '正在等待检查结果', 'warning'],
+      [snapshot({}), '运行中（无派发状态）', '已检测到运行中的 Python/uv 进程', 'warning'],
+      [snapshot({ state: 'session_absent' }), '未运行（无会话）', '未找到对应 tmux 会话', 'warning'],
+      [snapshot({ state: 'unknown', raw: '' }), '检查输出异常', '输出缺少可识别的进程信息', 'error'],
+      [snapshot({ authProfile: 'other' }), '检查不匹配', '检查结果与当前任务（ID / 名称 / 主机 / 账号 / 启动批次）不匹配，已忽略', 'error'],
     ]) {
       const input = { task: current, taskRuntimeStatus: runtime, progress };
       const before = JSON.stringify(input);
       const html = await render(input);
       assert.ok(plain(html).includes(label)); assert.ok(plain(html).includes(detail));
       assert.match(html, new RegExp(`class="runtime-badge" type="${color}"`));
-      assert.doesNotMatch(plain(html), /不是|不代表|不能|不得|不匹配|不符合/);
+      assert.doesNotMatch(plain(html), /不是|不代表|不能|不得|不符合/);
       assertPreserved(html);
       assert.equal(JSON.stringify(input), before);
     }
@@ -330,7 +329,7 @@ test('copy regression: local/remote checks preserve facts, raw failures, existin
     const html = await render({ task: current, taskRuntimeStatus: snapshot({ state: 'unknown', error }), progress });
     assert.ok(plain(html).includes(error), 'upstream error remains verbatim, including negative wording');
     assert.match(html, /class="runtime-badge" type="error"/);
-    assert.match(plain(html), /glb_spread 运行检查执行失败/);
+    assert.match(plain(html), /glb_spread 检查失败/);
     assertPreserved(html);
   }
 });
@@ -357,10 +356,10 @@ test('actual Regular card (including SUPER reuse) guards only view-owned pending
       assert.equal(result.byLabel('启动')[1].includes('disabled'), blocked, `${taskType}:${status}:${runtime?.state}`);
       assert.ok(!result.byLabel('查看')[1].includes('disabled'));
       assert.ok(!result.byLabel('暂停')[1].includes('disabled'), 'original explicit pause remains available');
-      assert.ok(result.byLabel('运行诊断（只读，可选）'));
+      assert.ok(result.byLabel('运行诊断'));
       if (status.startsWith('completed') && runtime?.state === 'running') {
-        assert.match(plain(result.html), /控制记录已完成，但原消费者仍存活/);
-        assert.match(plain(result.html), /继续查看原任务/);
+        assert.match(plain(result.html), /已完成（进程仍在运行）/);
+        assert.match(plain(result.html), /请核对原任务/);
       }
     }
   }
@@ -377,7 +376,7 @@ test('v4 R3 real Regular/SUPER card keeps view but disables remote-only mutators
     for (const label of ['生成list', '发送到远程', '启动', '暂停', '删除']) {
       assert.equal(byLabel(label)[1].includes('disabled'), controlSource === 'remote_only', label);
     }
-    if (controlSource === 'remote_only') assert.match(plain(html), /仅远端登记.*原 owner/);
+    if (controlSource === 'remote_only') assert.match(plain(html), /仅远端登记.*原执行端/);
     assert.doesNotMatch(plain(html), /本控端登记|执行端可为本地或远程|登记来源未提供/);
   }
 });
@@ -387,8 +386,8 @@ test('task-registration read timeout is unconfirmed rather than access denial an
   const error='runtime stage=identity：runtime stage=identity（核对任务）：本地控制面任务身份查询超时（2000 ms）；请求停留在身份核验阶段 (application; execution=unconfirmed)';
   const input={task:task({_id:id,name,isRemote:false}),progress,taskRuntimeStatus:observation({taskId:id,name,isRemote:false,state:'unknown',stage:'identity',detail:error,error})};
   const before=JSON.stringify(input);const html=await render(input);const text=plain(html);
-  assert.match(text,/未能确认（任务记录读取超时）/);assert.match(text,/任务登记与执行目标匹配阶段 \[identity\]/);
-  assert.equal((text.match(/任务记录读取超时/g)||[]).length,1,'status appears once');
-  assert.equal((text.match(/任务登记读取链超时/g)||[]).length,1,'the same cause appears once without query-execution attribution');
+  assert.match(text,/检查超时（读取记录）/);assert.match(text,/阶段 \[identity\]/);
+  assert.equal((text.match(/检查超时（读取记录）/g)||[]).length,1,'status appears once');
+  assert.equal((text.match(/任务记录读取超时/g)||[]).length,1,'the same cause appears once without query-execution attribution');
   assert.doesNotMatch(text,/runtime stage=|execution=unconfirmed|访问权限|身份核验/);assertPreserved(html,name);assert.equal(JSON.stringify(input),before);
 });

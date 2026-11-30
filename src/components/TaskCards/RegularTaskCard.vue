@@ -24,13 +24,15 @@
       </div>
     </template>
     <details v-if="generationFailureResult || diagnosticDetails || dispatchDetails" class="operation-diagnostics" style="font-size: 12px; margin-bottom: 4px">
-      <summary style="cursor: pointer">运行 / 停止详情</summary>
-      <div v-if="generationFailureResult" class="generation-result" role="status" style="margin-top: 4px; margin-bottom: 4px">
-        <n-tag type="error" size="small">生成失败（{{ generationFailureResult.status }}）</n-tag>
-        <div v-if="generationFailureResult.error" style="white-space: pre-wrap; overflow-wrap: anywhere"><n-text type="error">{{ generationFailureResult.error }}</n-text></div>
+      <summary style="cursor: pointer">诊断详情</summary>
+      <div class="diagnostic-body">
+        <div v-if="generationFailureResult" class="generation-result" role="status">
+          <n-tag type="error" size="small">生成失败（{{ generationFailureResult.status }}）</n-tag>
+          <div v-if="generationFailureResult.error" style="white-space: pre-wrap; overflow-wrap: anywhere"><n-text type="error">{{ generationFailureResult.error }}</n-text></div>
+        </div>
+        <div v-if="diagnosticDetails" style="white-space: pre-line; overflow-wrap: anywhere">{{ diagnosticDetails }}</div>
+        <div v-if="dispatchDetails" style="white-space: pre-line; overflow-wrap: anywhere"><n-text depth="3">{{ dispatchDetails }}</n-text></div>
       </div>
-      <div v-if="diagnosticDetails" style="white-space: pre-wrap; overflow-wrap: anywhere">{{ diagnosticDetails }}</div>
-      <div v-if="dispatchDetails" style="overflow-wrap: anywhere"><n-text depth="3">{{ dispatchDetails }}</n-text></div>
     </details>
     <div v-if="startBlockReason" style="font-size: 12px; margin-bottom: 4px">
       <n-text type="warning">{{ startBlockReason }}</n-text>
@@ -41,11 +43,11 @@
           ✓ {{ (progress?.success ?? 0) - (progress?.priority_success ?? 0) }}+{{ progress?.priority_success ?? 0 }}
         </n-text>
         &nbsp;|&nbsp;
-        <n-text type="error" title="错误/超时 (普通+插队；不代表平台取消或表达式失败)">
+        <n-text type="error" title="错误/超时 (普通+插队；不含取消项)">
           ✗ {{ (progress?.error ?? 0) - (progress?.priority_error ?? 0) }}+{{ progress?.priority_error ?? 0 }}
         </n-text>
         &nbsp;|&nbsp;
-        <n-text v-if="progress?.cancelled" type="warning" title="已取消 (普通+插队；不计入错误)">
+        <n-text v-if="progress?.cancelled" type="warning" title="已取消 (普通+插队)">
           已取消 {{ (progress?.cancelled ?? 0) - (progress?.priority_cancelled ?? 0) }}+{{ progress?.priority_cancelled ?? 0 }}
         </n-text>
         <span v-if="progress?.cancelled">&nbsp;|&nbsp;</span>
@@ -108,7 +110,7 @@
         <n-button size="small" :disabled="!!startBlockReason" :title="startBlockReason || undefined" @click="$emit('start')">
           <template #icon>>></template>启动
         </n-button>
-        <n-button size="small" :disabled="taskRuntimeStatus?.state === 'checking' || operationBusy || !!taskMutationIssue(task)" @click="$emit('checkRuntime')">运行诊断（只读，可选）</n-button>
+        <n-button size="small" :disabled="taskRuntimeStatus?.state === 'checking' || operationBusy || !!taskMutationIssue(task)" title="只读检查当前进程与派发状态，不影响任务执行" @click="$emit('checkRuntime')">运行诊断</n-button>
         <n-button size="small" :disabled="!!taskMutationIssue(task) || generationBusy" @click="$emit('pause')">
           <template #icon>| |</template>暂停
         </n-button>
@@ -180,17 +182,22 @@ const startBlockReason = computed(() => taskStartBlockReason(props.task, {
 const displayStatus = computed(() => regularDisplayStatus(props.task, props.taskRuntimeStatus, stopStatus.value, runtimeNow.value));
 const diagnosticDetails = computed(() => taskDiagnosticDetails(props.task, props.taskRuntimeStatus, props.stopOperation, stopStatus.value, runtimeNow.value));
 const dispatchDetails = computed(() => {
-  if (!['请求结果待核验（派发暂停，消费者存活）', '等待配额恢复（派发暂停，消费者存活）', '消费者存活（可派发）'].includes(displayStatus.value)) return '';
+  if (!['派发暂停（待核验）', '派发暂停（等配额）', '运行中'].includes(displayStatus.value)) return '';
   const d = regularDispatchState(props.task, props.taskRuntimeStatus, runtimeNow.value);
   if (!d) return '';
   const q = d.quota;
-  const quota = q?.remaining != null && q?.limit != null
-    ? `${q.budgetConfirmed ? '配额快照' : '上次配额（未核验）'}: ${q.remaining}/${q.limit}` : '配额未核验';
-  const reset = Number.isSafeInteger(d.resetAt) ? `重置时间（UTC）: ${new Date(d.resetAt).toISOString()}` : '快照未提供重置时间';
-  return [d.submissionReason, quota, reset].filter(Boolean).join(' · ');
+  const lines = [];
+  if (d.submissionReason) lines.push(`原因：${d.submissionReason}`);
+  if (q?.remaining != null && q?.limit != null) {
+    lines.push(`${q.budgetConfirmed ? '今日配额' : '上次配额（未核验）'}：${q.remaining}/${q.limit}`);
+  }
+  if (Number.isSafeInteger(d.resetAt)) {
+    lines.push(`配额重置（UTC）：${new Date(d.resetAt).toISOString()}`);
+  }
+  return lines.join('\n');
 });
 const getStatusType = (status) =>
-  ["done", "paused"].includes(status) ? "success" : /失败|超时|不匹配|无效|不符合/.test(status) ? "error"
+  ["done", "paused"].includes(status) ? "success" : /失败|超时|不匹配|无效|异常/.test(status) ? "error"
     : props.task.status === 'running' || props.stopOperation ? "warning" : "default";
 
 const progressBarStyle = computed(() => {
@@ -363,5 +370,14 @@ const hasConcurrencyConfig = computed(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.diagnostic-body {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid #e0e0e0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  line-height: 1.5;
 }
 </style>

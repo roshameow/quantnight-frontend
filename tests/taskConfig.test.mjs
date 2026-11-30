@@ -41,19 +41,16 @@ test('new priority defaults to pipeline auto with per-root stage budget 3x60 and
   assert.deepEqual(PRIORITY_TEMPLATES, [...DEFAULT_PRIORITY_TEMPLATES, 'datafield_replacement', 'change_settings', 'fastexpr_to_python', 'sign_flip']);
   assert.equal(PRIORITY_TEMPLATES.length, 9);
   assert.equal(DEFAULT_PRIORITY_TEMPLATES.length, 5);
-  assert.match(PRIORITY_CONFIG_HINT, /9种模板中默认启用前5种 ablation、turnover_adjust、operator_transfer、group_op_add、event_op_add/);
-  assert.match(PRIORITY_CONFIG_HINT, /每模板默认10条/);
-  assert.match(PRIORITY_CONFIG_HINT, /每个 root 独立最多3阶段×每阶段60次实际回测，每个 root 累计最多180次/);
+  assert.match(PRIORITY_CONFIG_HINT, /ablation、turnover_adjust、operator_transfer、group_op_add、event_op_add/);
+  assert.match(PRIORITY_CONFIG_HINT, /每模板默认 10 条/);
+  assert.match(PRIORITY_CONFIG_HINT, /每个 Root 最多 3 轮 × 每轮 60 次回测（累计 180 次）/);
   assert.equal(config.source_scope, 'active');
   assert.equal(Object.hasOwn(config, 'source_task'), false);
   assert.equal(Object.hasOwn(config, 'source_tasks'), false);
-  assert.match(PRIORITY_CONFIG_HINT, /每个 root 在本阶段取得实际反馈后晋级前5名/);
-  assert.match(PRIORITY_CONFIG_HINT, /sign 方向规范化为免费前置/);
-  assert.match(PRIORITY_CONFIG_HINT, /独立 ablation 只消融结构并保留 settings/);
-  assert.match(PRIORITY_CONFIG_HINT, /turnover_adjust 仅产生0\/1条 decay-only 变体/);
-  assert.match(PRIORITY_CONFIG_HINT, /sign_flip 登记在最后，适用于legacy纯翻转/);
-  assert.match(PRIORITY_CONFIG_HINT, /max_variants_per_alpha 默认40/);
-  assert.match(PRIORITY_CONFIG_HINT, /num_variants 默认6、max_attempts 默认60/);
+  assert.match(PRIORITY_CONFIG_HINT, /每轮取前 5 名晋级/);
+  assert.match(PRIORITY_CONFIG_HINT, /sign_flip 仅用于旧版模式/);
+  assert.match(PRIORITY_CONFIG_HINT, /max_variants_per_alpha 默认 40/);
+  assert.match(PRIORITY_CONFIG_HINT, /num_variants.*6.*max_attempts.*60/);
   assert.deepEqual(validatePriorityConfig(config), config);
 });
 
@@ -412,15 +409,14 @@ test('dynamic sources remain omitted; optional list validates even before templa
   assert.deepEqual(resolveTaskConfig({ mission_config: saved }, priorityDefaultConfig()), saved);
   assert.deepEqual(validatePriorityConfig(saved), saved); // no silent source migration
   assert.match(PRIORITY_CONFIG_HINT, /protocol3/);
-  assert.match(PRIORITY_CONFIG_HINT, /来源任务 normal consumer 需支持 protocol3，缺少该支持时处于等待阶段/);
+  assert.match(PRIORITY_CONFIG_HINT, /来源任务按各自执行端运行（需支持 protocol3）/);
 });
 
 
 test('selected Priority CP host is independent from immutable source execution', () => {
-  assert.match(PRIORITY_CONFIG_HINT, /所选 Priority 主机 control 注册表中同 auth/);
-  assert.match(PRIORITY_CONFIG_HINT, /前端负责启动和监控/);
-  assert.match(PRIORITY_CONFIG_HINT, /CP目标独立于来源执行/);
-  assert.match(PRIORITY_CONFIG_HINT, /来源按root.source_remote路由/);
+  assert.match(PRIORITY_CONFIG_HINT, /自动跟踪同账号活跃普通任务/);
+  assert.match(PRIORITY_CONFIG_HINT, /Priority 运行主机可独立选本地\/远程/);
+  assert.match(PRIORITY_CONFIG_HINT, /来源任务按各自执行端运行/);
   assert.doesNotMatch(PRIORITY_CONFIG_HINT, /始终本地|固定本地/);
 });
 
@@ -461,8 +457,8 @@ for (const [name, handler, eventName] of [
 // Scheduling weight is the existing priority field, not a stage/generation cap.
 test('priority is a finite positive scheduling weight, default 1, independent of budgets', () => {
   assert.equal(priorityDefaultConfig().priority, 1);
-  assert.match(PRIORITY_CONFIG_HINT, /priority（默认1）为有限正数调度权重/);
-  assert.match(PRIORITY_CONFIG_HINT, /数值越大越优先；先任务优先级，再R3→R2→R1，同阶段已开始root优先；正在运行的模拟继续执行/);
+  assert.match(PRIORITY_CONFIG_HINT, /priority（默认 1，正数）/);
+  assert.match(PRIORITY_CONFIG_HINT, /数值越大越优先；按任务优先级、阶段 R3→R2→R1、已启动 Root 优先调度/);
   for (const priority of [0.5, 1, 2, 200, 1e100]) {
     const config = { priority, rounds: { enabled: true, max_rounds: 2, max_simulations_per_round: 17 },
       max_variants_per_alpha: 9, refine_templates: [] };
@@ -520,11 +516,11 @@ for (const [name, handler, event] of [
 }
 
 test('configuration copy retains actionable formats and bounds without defensive prohibitions', () => {
-  assert.doesNotMatch(PRIORITY_CONFIG_HINT, /不|禁止|standalone|wrong-route|UNKNOWN|全局/);
-  for (const detail of ['rounds.enabled:true', 'rounds.max_rounds', 'max_simulations_per_round', '20%探索',
-    'max_variants_per_alpha 默认40', 'source_scope 默认 active', 'source_tasks', 'source_task/source_remote',
-    'enabled:false', '[] 全部关闭', 'open_events / exit_events', 'num_variants 默认6', 'max_attempts 默认60', 'include_regional']) {
-    assert.ok(PRIORITY_CONFIG_HINT.includes(detail));
+  assert.doesNotMatch(PRIORITY_CONFIG_HINT, /禁止|standalone|wrong-route|UNKNOWN|全局/);
+  for (const detail of ['rounds.enabled 默认 true', '3 轮', '60 次回测', '20% 探索',
+    'max_variants_per_alpha 默认 40', 'source_scope 默认 active', 'source_tasks',
+    '[] 表示全部关闭', 'num_variants', 'max_attempts']) {
+    assert.ok(PRIORITY_CONFIG_HINT.includes(detail), detail);
   }
   assert.throws(() => parseTaskConfig([]), /配置必须是 JSON 对象（例如 {}）/);
   assert.throws(() => validatePriorityConfig({ refine_templates: null }), /refine_templates 必须为 auto、逗号分隔字符串或数组/);
