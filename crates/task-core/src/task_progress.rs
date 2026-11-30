@@ -551,8 +551,10 @@ fn root_source_summaries(
                 .context("root池各来源阶段总数超出数值范围")?;
             stage_distribution.insert((*stage).to_owned(), value);
         }
-        if sum != count {
-            return Err(anyhow!("root池来源的阶段数量之和与root总数存在差异"));
+        // Backend R0-R3 counts in-flight roots only while root_count includes
+        // completed/no_candidates roots, so stage sum may be less than count.
+        if sum > count {
+            return Err(anyhow!("root池来源的阶段数量之和超过root总数"));
         }
         total = total
             .checked_add(count)
@@ -2153,6 +2155,16 @@ mod tests {
         let mut bad = good.clone();
         bad.insert("source_summaries", Vec::<Bson>::new());
         invalid.push(bad);
+        let mut bad = good.clone();
+        bad.get_array_mut("source_summaries").unwrap()[0]
+            .as_document_mut()
+            .unwrap()
+            .insert("root_count", 3);
+        bad.get_array_mut("source_summaries").unwrap()[1]
+            .as_document_mut()
+            .unwrap()
+            .insert("root_count", 4);
+        invalid.push(bad);
         for bad in invalid {
             apply_root_summary(&mut runtime, &good).unwrap();
             let error = apply_root_summary(&mut runtime, &bad).unwrap_err();
@@ -2171,6 +2183,50 @@ mod tests {
             assert!(json["priority_campaign"]["source_summaries"].is_null());
             assert!(json["priority_campaign"]["counts"].is_null());
         }
+    }
+
+    #[test]
+    fn completed_roots_excluded_from_source_stage_distribution_are_accepted() {
+        let route = resolved_task(&priority_task(), false).unwrap();
+        let mut runtime = priority_runtime(&route, "pipeline__priority", 100);
+        let summary = doc! {
+            "_id": "user1:pipeline__priority",
+            "pool_id": "user1:pipeline__priority",
+            "mode": "per_root",
+            "status": "active",
+            "root_count": 10,
+            "completed": 8,
+            "blocked": 0,
+            "waiting_feedback": 2,
+            "waiting_slots": 0,
+            "stage_distribution": { "0": 0, "1": 2, "2": 0, "3": 0 },
+            "source_tasks": ["source_a", "source_b", "source_c"],
+            "source_summaries": [
+                {
+                    "source_task": "source_a",
+                    "source_remote": false,
+                    "root_count": 1,
+                    "stage_distribution": { "0": 0, "1": 0, "2": 0, "3": 0 }
+                },
+                {
+                    "source_task": "source_b",
+                    "source_remote": false,
+                    "root_count": 2,
+                    "stage_distribution": { "0": 0, "1": 2, "2": 0, "3": 0 }
+                },
+                {
+                    "source_task": "source_c",
+                    "source_remote": false,
+                    "root_count": 7,
+                    "stage_distribution": { "0": 0, "1": 0, "2": 0, "3": 0 }
+                }
+            ]
+        };
+        apply_root_summary(&mut runtime, &summary).unwrap();
+        assert_eq!(runtime.root_count, Some(10));
+        assert_eq!(runtime.completed, Some(8));
+        assert_eq!(runtime.stage_distribution.as_ref().unwrap()["1"], 2);
+        assert_eq!(runtime.source_summaries.as_ref().unwrap().len(), 3);
     }
 
     #[test]
