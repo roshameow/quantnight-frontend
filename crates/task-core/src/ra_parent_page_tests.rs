@@ -1,6 +1,4 @@
 //! Database-free regression tests for RA parent qualification before paging.
-//! Wire this file as a test-only child module of `datas` with `#[path]`, then run
-//! `cargo test --bin quantnight-frontend datas::ra_parent_page_tests`.
 //! These tests inspect generated BSON; they do not execute a MongoDB aggregation.
 use super::*;
 

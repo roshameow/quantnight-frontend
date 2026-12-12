@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parse, compileScript, compileTemplate } from '@vue/compiler-sfc';
 import * as Vue from 'vue';
+import { createPinia, storeToRefs } from 'pinia';
+import { useAnalysisStore } from '../src/stores/analysisStore.js';
+import * as analysisDetails from '../src/utils/analysisAlphaDetails.js';
 import {
   createAlphaListLoader, alphaCountKey, provisionalItemCount,
 } from '../src/utils/alphaListLoader.js';
@@ -328,6 +331,7 @@ function mountPanel(t, embeddingOptions = [{ value: 'first' }]) {
   const script = compileScript(descriptor, { id: 'panel-test' }).content
     .replace(/^import .*;\n/gm, '').replace('export default', 'return');
   const config = Vue.reactive({ embeddingOptions });
+  const analysis = useAnalysisStore(createPinia());
   const dependencies = {
     ref: Vue.ref, watch: Vue.watch, onMounted: Vue.onMounted,
     onBeforeUnmount: Vue.onBeforeUnmount, reactive: Vue.reactive,
@@ -335,7 +339,7 @@ function mountPanel(t, embeddingOptions = [{ value: 'first' }]) {
     useMessage: () => ({ info() {}, success() {} }), invoke: h.invoke,
     DataFilters: {}, useAlphaTableColumns: () => ({ columns: [] }),
     createAlphaListLoader: (args) => createAlphaListLoader({ ...args, ...h.time }),
-    provisionalItemCount, useConfigStore: () => config, useAnalysisStore: () => ({}),
+    provisionalItemCount, useConfigStore: () => config, useAnalysisStore: () => analysis,
   };
   const component = new Function(...Object.keys(dependencies), script)(...Object.values(dependencies));
   let state;
@@ -350,7 +354,7 @@ function mountPanel(t, embeddingOptions = [{ value: 'first' }]) {
   const app = renderer.createApp(component);
   app.mount({});
   t.after(() => app.unmount());
-  return { ...h, state, config, unmount: () => app.unmount() };
+  return { ...h, state, config, analysis, unmount: () => app.unmount() };
 }
 
 test('actual panel: one initial path with ready embedding, 300ms debounce, RA page reset, unmount disposal', async (t) => {
@@ -726,4 +730,326 @@ test('non-search counts also keep only newest filter and do not drain during deb
   await flush();
   assert.equal(h.counts().length, 2);
   assert.equal(h.counts()[1].args.params.region, 'JPN');
+});
+
+test('Table context selection carries the delivered collection even after filters change', async (t) => {
+  const h = mountPanel(t);
+  h.state.filters.collection = 'alpha_submitted';
+  h.state.filters.type = 'RA';
+  h.time.advance(300);
+  await flush();
+  h.rows()[0].resolve({ ...pageResult(), data: [{ id: 'parent', children: [{ id: 'child' }] }] });
+  await flush();
+  const row = h.state.data.value[0].children[0];
+  h.state.rowProps(row).onContextmenu({ preventDefault() {}, clientX: 0, clientY: 0 });
+  await Vue.nextTick();
+  h.state.filters.collection = 'alpha_results';
+  h.state.handleMenuSelect('add-to-analysis');
+  assert.deepEqual([...h.analysis.selectedAlphaIds], ['child']);
+  assert.equal(h.analysis.selectedAlphasMap.get('child').collection, 'alpha_submitted');
+});
+
+// Execute the actual AnalysisPanel handlers/watchers, faking only the host APIs and rendering.
+function mountAnalysis(t, { rows = [], selected = [], deferPnl = false, dataFilterOptions = [] } = {}) {
+  const h = harness(t);
+  const analysis = useAnalysisStore(createPinia());
+  analysis.embedding = 'original_embed';
+  analysis.searchResults = rows;
+  analysis.selectedAlphaIds = new Set(selected.map(row => row.id));
+  analysis.selectedAlphasMap = new Map(selected.map(row => [row.id, row]));
+  const source = readFileSync(new URL('../src/views/AnalysisPanel.vue', import.meta.url), 'utf8');
+  const filename = 'AnalysisPanel.vue';
+  const { descriptor, errors } = parse(source, { filename });
+  assert.deepEqual(errors, []);
+  const template = compileTemplate({ source: descriptor.template.content, filename, id: 'analysis-test' });
+  assert.deepEqual(template.errors, []);
+  const script = compileScript(descriptor, { id: 'analysis-test' }).content
+    .replace(/^import .*;\n/gm, '').replace('export default', 'return');
+  const messages = [];
+  const input = { click() {} };
+  const dependencies = {
+    ...analysisDetails, storeToRefs,
+    ref: Vue.ref, computed: Vue.computed, watch: Vue.watch, onMounted: Vue.onMounted,
+    onBeforeUnmount: Vue.onBeforeUnmount, nextTick: Vue.nextTick, markRaw: Vue.markRaw, h: Vue.h,
+    use() {}, LineChart: {}, ScatterChart: {}, GridComponent: {}, TooltipComponent: {},
+    LegendComponent: {}, DataZoomComponent: {}, VisualMapComponent: {}, CanvasRenderer: {},
+    VChart: {}, NButton: {}, useAlphaTableColumns: () => ({ columns: Vue.ref([]) }),
+    useMessage: () => Object.fromEntries(['info', 'success', 'warning', 'error'].map(level => [
+      level, detail => messages.push({ level, detail }),
+    ])),
+    useDialog: () => ({}), useQueryStore: () => ({ getQueriesByType: () => [], addQuery() {} }),
+    useConfigStore: () => ({ embeddingOptions: [], dataFilterOptions }), useAnalysisStore: () => analysis,
+    document: { createElement: () => input },
+    invoke(command, args) {
+      const result = h.invoke(command, args);
+      if (command === 'get_pnl_by_id' && !deferPnl) h.calls.at(-1).resolve({ pnl_series: [] });
+      return result;
+    },
+  };
+  const component = new Function(...Object.keys(dependencies), script)(...Object.values(dependencies));
+  let state;
+  const setup = component.setup;
+  component.setup = (props, context) => { state = setup(props, context); return state; };
+  component.render = () => null;
+  const renderer = Vue.createRenderer({
+    createComment: () => ({}), insert() {}, remove() {}, parentNode: () => null,
+    nextSibling: () => null, createElement: () => ({}), createText: () => ({}),
+    setText() {}, setElementText() {}, patchProp() {},
+  });
+  const app = renderer.createApp(component);
+  app.mount({});
+  t.after(() => app.unmount());
+  return {
+    ...h, state, analysis, messages,
+    details: () => h.calls.filter(call => call.command === 'search_alpha_in_all_collections'),
+    pnls: () => h.calls.filter(call => call.command === 'get_pnl_by_id'),
+    importIds(ids) {
+      state.importSelection();
+      return input.onchange({ target: { files: [{ text: async () => JSON.stringify(ids) }] } });
+    },
+  };
+}
+
+const alphaRow = (id, collection, fields) => ({ id, collection, region: 'USA', settings: {}, ...fields });
+
+test('Analysis re-add heals a selected placeholder in place and warns on a PnL-only miss', async (t) => {
+  const placeholder = alphaRow('d5YKXm12', 'alpha_pnls', { region: 'Unknown' });
+  const keep = alphaRow('keep', 'alpha_results');
+  const h = mountAnalysis(t, { rows: [placeholder, keep], selected: [placeholder, keep] });
+  h.state.newAlphaId.value = '  d5YKXm12  ';
+  const adding = h.state.addAlpha();
+  const request = h.details().find(call => call.args.query.embedding === 'original_embed');
+  assert.deepEqual(request.args, { query: { id: 'd5YKXm12', collection: 'alpha_results', embedding: 'original_embed' } });
+  const resolved = alphaRow('d5YKXm12', 'alpha_submitted', {
+    settings: { region: 'USA', delay: 1 }, code: 'rank(close)', cluster_x: 7,
+    cluster_y: 8, pnl_scores: { pnl: 5 }, drawdown: 0.04,
+  });
+  request.resolve(resolved);
+  await adding;
+  await Vue.nextTick();
+  assert.deepEqual(h.analysis.searchResults, [resolved, keep]);
+  assert.deepEqual([...h.analysis.selectedAlphaIds], ['d5YKXm12', 'keep']);
+  assert.deepEqual(h.analysis.selectedAlphasMap.get('d5YKXm12'), resolved);
+  assert.ok(h.pnls().some(call => call.args.query.id === 'd5YKXm12' && call.args.query.collection === 'alpha_submitted'));
+
+  h.state.newAlphaId.value = 'pnl-only';
+  const missing = h.state.addAlpha();
+  h.details().at(-1).resolve(null);
+  await missing;
+  assert.deepEqual(h.analysis.searchResults, [resolved, keep]);
+  assert.equal(h.analysis.selectedAlphaIds.has('pnl-only'), false);
+  assert.equal(h.pnls().some(call => call.args.query.id === 'pnl-only'), false);
+  assert.match(h.messages.at(-1).detail, /pnl-only.*未找到详情.*PnL/);
+});
+
+test('Analysis import sends one exact batch, preserves order and full metadata, and does not select rows', async (t) => {
+  const old = alphaRow('old', 'alpha_results');
+  const h = mountAnalysis(t, { rows: [old], selected: [old] });
+  const importing = h.importIds(['B', 'miss', 'A', 'B']);
+  await Vue.nextTick();
+  assert.deepEqual(h.details().map(call => call.args), [
+    { query: { ids: ['B', 'miss', 'A'], embedding: 'original_embed' } },
+  ]);
+  const rows = [alphaRow('B', 'alpha_submitted', { code: 'b', settings: { delay: 0 } }), alphaRow('A', 'alpha_results')];
+  h.details()[0].resolve(rows);
+  await importing;
+  assert.deepEqual(h.analysis.searchResults, rows);
+  assert.equal(h.analysis.selectedAlphaIds.size, 0);
+  assert.equal(h.analysis.selectedAlphasMap.size, 0);
+  assert.equal(h.details().length, 1);
+  assert.equal(h.rows().length, 0);
+  assert.match(h.messages.at(-1).detail, /2 个Alpha.*1 个ID未找到详情: miss/);
+  h.state.toggleAlphaSelection('B');
+  assert.deepEqual(h.analysis.selectedAlphasMap.get('B'), rows[0]);
+});
+
+test('Analysis refresh groups mixed sources, heals selected-only rows and respects concurrent selection/removal', async (t) => {
+  const canonical = alphaRow('canonical', 'alpha_results');
+  const missing = alphaRow('missing', 'alpha_results', { code: 'still useful' });
+  const removed = alphaRow('removed', 'alpha_results');
+  const rightClicked = alphaRow('right-click', 'alpha_submitted', { fitness: 0.1 });
+  const placeholder = alphaRow('placeholder', 'unknown', { region: 'Unknown' });
+  const h = mountAnalysis(t, {
+    rows: [canonical, missing, removed, placeholder], selected: [canonical, rightClicked, placeholder],
+  });
+  h.analysis.selectedCollection = 'unused_dropdown_filter';
+  const refreshing = h.state.refreshAlphaDetails();
+  assert.equal(h.state.searchLoading.value, false);
+  assert.deepEqual(h.details().map(call => call.args.query).filter(query => query.ids), [
+    { ids: ['canonical', 'missing', 'removed'], collection: 'alpha_results', embedding: 'original_embed' },
+    { ids: ['placeholder'], embedding: 'original_embed' },
+    { ids: ['right-click'], collection: 'alpha_submitted', embedding: 'original_embed' },
+  ]);
+  h.state.toggleAlphaSelection('canonical');
+  h.state.removeAlpha('removed');
+  h.state.toggleAlphaSelection('missing');
+  const newCanonical = { ...canonical, fitness: 2 };
+  const newRightClicked = { ...rightClicked, fitness: 3 };
+  const newPlaceholder = alphaRow('placeholder', 'alpha_submitted', { code: 'recovered' });
+  const batch = id => h.details().find(call => call.args.query.ids?.includes(id));
+  batch('canonical').resolve([newCanonical, removed]);
+  batch('placeholder').resolve([newPlaceholder]);
+  batch('right-click').resolve([newRightClicked]);
+  await refreshing;
+  assert.deepEqual(h.analysis.searchResults, [newCanonical, missing, newPlaceholder]);
+  assert.deepEqual([...h.analysis.selectedAlphaIds], ['right-click', 'placeholder', 'missing']);
+  assert.deepEqual([...h.analysis.selectedAlphasMap.values()], [newRightClicked, newPlaceholder, missing]);
+  assert.match(h.messages.at(-1).detail, /1 个 Alpha 未找到详情/);
+});
+
+test('Analysis fences superseded refreshes and pre-clear imports, and resolves PnL from updated provenance', async (t) => {
+  const old = alphaRow('same', 'alpha_results');
+  const h = mountAnalysis(t, { rows: [old], selected: [old], deferPnl: true });
+  const oldPnl = h.pnls()[0];
+  const priorRefresh = h.state.refreshAlphaDetails();
+  h.analysis.embedding = 'new_embed';
+  await Vue.nextTick();
+  const found = alphaRow('same', 'alpha_submitted', { cluster_x: 2 });
+  assert.equal(h.details()[1].args.query.embedding, 'new_embed');
+  h.details()[1].resolve([found]);
+  await flush();
+  assert.deepEqual(h.pnls().at(-1).args.query, { id: 'same', collection: 'alpha_submitted' });
+  h.pnls().at(-1).resolve({ pnl_series: [2] });
+  h.details()[0].resolve([{ ...old, cluster_x: -1 }]);
+  oldPnl.resolve({ pnl_series: [-1] });
+  await priorRefresh;
+  assert.deepEqual(h.analysis.selectedAlphasMap.get('same'), found);
+  assert.deepEqual(h.analysis.pnlDataMap.same, [2]);
+
+  const importing = h.importIds(['late']);
+  await Vue.nextTick();
+  h.state.clearAlphaList();
+  h.details().at(-1).resolve([alphaRow('late', 'alpha_results')]);
+  await importing;
+  assert.deepEqual(h.analysis.searchResults, []);
+  assert.equal(h.analysis.selectedAlphaIds.size, 0);
+  assert.equal(h.state.searchLoading.value, false);
+});
+
+test('Analysis does not restore a selection the user unchecked during re-add', async (t) => {
+  const old = { id: 'id', collection: 'alpha_submitted', region: 'USA' }; // Legacy hand-built row lacks settings.
+  const h = mountAnalysis(t, { rows: [old], selected: [old] });
+  h.state.newAlphaId.value = 'id';
+  const adding = h.state.addAlpha();
+  assert.deepEqual(h.details()[0].args, { query: { id: 'id', collection: 'alpha_submitted', embedding: 'original_embed' } });
+  h.state.toggleAlphaSelection('id');
+  const updated = alphaRow('id', 'alpha_submitted', { code: 'rank(close)' });
+  h.details()[0].resolve(updated);
+  await adding;
+  assert.deepEqual(h.analysis.searchResults, [updated]);
+  assert.equal(h.analysis.selectedAlphaIds.size, 0);
+  assert.equal(h.analysis.selectedAlphasMap.size, 0);
+});
+
+test('Analysis reuses healthy cached rows immediately and leaves explicit refresh available', async (t) => {
+  const row = alphaRow('cached', 'alpha_submitted');
+  const h = mountAnalysis(t, { rows: [row] });
+  h.state.newAlphaId.value = 'cached';
+  const selecting = h.state.addAlpha();
+  assert.ok(h.analysis.selectedAlphaIds.has('cached'), 'selection is synchronous');
+  assert.equal(h.details().length, 0);
+  await selecting;
+  h.state.newAlphaId.value = 'cached';
+  await h.state.addAlpha();
+  assert.equal(h.details().length, 0);
+  assert.match(h.messages.at(-1).detail, /已在选择中/);
+
+  const refreshing = h.state.refreshAlphaDetails();
+  assert.deepEqual(h.details()[0].args.query, { ids: ['cached'], collection: 'alpha_submitted', embedding: 'original_embed' });
+  const refreshed = { ...row, sharpe: 2 };
+  h.details()[0].resolve([refreshed]);
+  await refreshing;
+  assert.deepEqual(h.analysis.selectedAlphasMap.get('cached'), refreshed);
+});
+
+test('Analysis gives unknown manual IDs the dropdown preference without cancelling a pending search', async (t) => {
+  const h = mountAnalysis(t);
+  h.analysis.selectedCollection = 'other_detail_collection';
+  const searching = h.state.searchAlphas();
+  h.state.newAlphaId.value = 'new';
+  const adding = h.state.addAlpha();
+  assert.deepEqual(h.details()[0].args.query, { id: 'new', collection: 'other_detail_collection', embedding: 'original_embed' });
+  const added = alphaRow('new', 'alpha_results');
+  h.details()[0].resolve(added);
+  await adding;
+  assert.equal(h.state.searchLoading.value, true);
+  const found = alphaRow('query-row', 'other_detail_collection');
+  h.rows()[0].resolve({ data: [found] });
+  await searching;
+  assert.deepEqual(h.analysis.searchResults, [found]);
+  assert.deepEqual(h.analysis.selectedAlphasMap.get('new'), added);
+});
+
+test('Analysis manual add does not cancel a pending import or change its unselected-list semantics', async (t) => {
+  const h = mountAnalysis(t);
+  const importing = h.importIds(['from-file']);
+  await Vue.nextTick();
+  h.state.newAlphaId.value = 'manual';
+  const adding = h.state.addAlpha();
+  h.details()[1].resolve(alphaRow('manual', 'alpha_results'));
+  await adding;
+  assert.equal(h.state.searchLoading.value, true);
+  const imported = alphaRow('from-file', 'alpha_submitted');
+  h.details()[0].resolve([imported]);
+  await importing;
+  assert.deepEqual(h.analysis.searchResults, [imported]);
+  assert.equal(h.analysis.selectedAlphaIds.size, 0);
+  assert.equal(h.analysis.selectedAlphasMap.size, 0);
+});
+
+test('Analysis forwards configured fallback collections in manual add, import and refresh', async (t) => {
+  const collections = ['alpha_results', 'custom_details'];
+  const h = mountAnalysis(t, { dataFilterOptions: collections.map(value => ({ value, label: value })) });
+  const row = alphaRow('custom', 'custom_details');
+  h.state.newAlphaId.value = row.id;
+  const adding = h.state.addAlpha();
+  assert.deepEqual(h.details()[0].args.query, {
+    id: row.id, collection: 'alpha_results', collections, embedding: 'original_embed',
+  });
+  h.details()[0].resolve(row);
+  await adding;
+  assert.deepEqual(h.analysis.selectedAlphasMap.get(row.id), row);
+
+  const importing = h.importIds([row.id]);
+  await Vue.nextTick();
+  assert.deepEqual(h.details()[1].args.query, { ids: [row.id], collections, embedding: 'original_embed' });
+  h.details()[1].resolve([row]);
+  await importing;
+  assert.deepEqual(h.analysis.searchResults, [row]);
+  assert.equal(h.analysis.selectedAlphaIds.size, 0);
+
+  const refreshing = h.state.refreshAlphaDetails();
+  assert.deepEqual(h.details()[2].args.query, {
+    ids: [row.id], collection: 'custom_details', collections, embedding: 'original_embed',
+  });
+  const updated = { ...row, cluster_x: 2 };
+  h.details()[2].resolve([updated]);
+  await refreshing;
+  assert.deepEqual(h.analysis.searchResults, [updated]);
+});
+
+test('Analysis refresh recomputes selected averages from updated details when PnL stays cached', async (t) => {
+  const row = alphaRow('selected', 'alpha_results', { returns: 0.1, turnover: 0.2 });
+  const h = mountAnalysis(t, { rows: [row], selected: [row], deferPnl: true });
+  const metrics = () => h.calls.filter(call => call.command === 'calculate_pnl_metrics');
+  await Vue.nextTick();
+  h.pnls()[0].resolve({ pnl_series: [{ date: '2024-01-01', pnl: 100 }] });
+  h.analysis.showAveragePnL = true;
+  await Vue.nextTick();
+  await Vue.nextTick();
+  const initial = metrics().at(-1);
+  assert.equal(initial.args.avgReturns, 0.1);
+  const refresh = h.state.refreshAlphaDetails();
+  h.details().at(-1).resolve([{ ...row, returns: 0.3, turnover: 0.4 }]);
+  await refresh;
+  await Vue.nextTick();
+  const updated = metrics().at(-1);
+  assert.equal(updated.args.avgReturns, 0.3);
+  assert.equal(updated.args.avgTurnover, 0.4);
+  assert.equal(h.pnls().length, 1);
+  updated.resolve({ sharpe: 3 });
+  await Vue.nextTick();
+  initial.resolve({ sharpe: 1 });
+  await Vue.nextTick();
+  assert.equal(h.state.averageMetrics.value.sharpe, 3);
 });

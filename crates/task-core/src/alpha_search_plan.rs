@@ -71,3 +71,68 @@ pub fn select_keyword_hint(filter: &Document, sort: &Document, indexes: &[IndexM
     candidates.sort();
     candidates.into_iter().next().map(|(_, name)| Hint::Name(name))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mongodb::{bson::doc, options::{IndexOptions, Collation}};
+    fn filter() -> Document { doc! { "$and": [
+        {"$or": [
+            {"regular.code": {"$regex": "oth455", "$options": "i"}},
+            {"selection.code": {"$regex": "oth455", "$options": "i"}},
+            {"combo.code": {"$regex": "oth455", "$options": "i"}}
+        ]}, {"type": "REGULAR"}
+    ]}}
+    fn index(name: &str, keys: Document) -> IndexModel {
+        IndexModel::builder().keys(keys).options(IndexOptions::builder().name(name.to_string()).build()).build()
+    }
+    #[test]
+    fn measured_shape_hints_existing_sort_index_without_rewriting_filter() {
+        let f = filter(); let before = f.clone();
+        for direction in [1, -1] {
+            assert_eq!(select_keyword_hint(&f, &doc!{"is.sharpe": direction},
+                &[index("score", doc!{"is.sharpe": 1})]), Some(Hint::Name("score".into())));
+        }
+        assert_eq!(f, before);
+    }
+    #[test]
+    fn absent_metadata_or_unmeasured_sort_does_not_hint() {
+        assert_eq!(select_keyword_hint(&filter(), &doc!{"is.sharpe": -1}, &[]), None);
+        for sort in [doc!{"dateCreated": -1}, doc!{"is.fitness": -1}, doc!{"is.sharpe": -1,"id":1}] {
+            assert_eq!(select_keyword_hint(&filter(), &sort,
+                &[index("score", doc!{"is.sharpe":1})]),None);
+        }
+        assert_eq!(select_keyword_hint(&filter(), &doc!{"is.sharpe": -1},
+            &[index("compound",doc!{"type":1,"is.sharpe":-1})]),None);
+    }
+    #[test]
+    fn complex_and_nonkeyword_filters_keep_optimizer() {
+        for extra in [doc!{"settings.region":"USA"},doc!{"id":"some-id"},doc!{"$expr":{"$gt":["$is.sharpe",2]}}] {
+            let mut f=filter();f.get_array_mut("$and").unwrap().push(Bson::Document(extra));
+            assert_eq!(simple_keyword_scope(&f),None);
+        }
+        assert_eq!(simple_keyword_scope(&doc!{}),None);
+        assert_eq!(simple_keyword_scope(&doc!{"type":"REGULAR"}),None);
+        for pattern in ["a.*b","a b","^oth","","中文"] {
+            let mut f=filter();let branches=f.get_array_mut("$and").unwrap()[0].as_document_mut().unwrap().get_array_mut("$or").unwrap();
+            for branch in branches {let d=branch.as_document_mut().unwrap();let k=d.keys().next().unwrap().clone();d.get_document_mut(&k).unwrap().insert("$regex",pattern);}
+            assert_eq!(simple_keyword_scope(&f),None);
+        }
+    }
+    #[test]
+    fn no_type_or_ra_does_not_hint() {
+        let mut f=filter();f.get_array_mut("$and").unwrap().pop();
+        assert_eq!(select_keyword_hint(&f,&doc!{"is.sharpe":-1},&[index("score",doc!{"is.sharpe":1})]),None);
+        let mut f=filter();f.get_array_mut("$and").unwrap()[1]=Bson::Document(doc!{"type":"RA_PARENT"});
+        assert_eq!(simple_keyword_scope(&f),None);
+    }
+    #[test]
+    fn incomplete_hidden_or_collated_index_never_hint() {
+        for flag in 0..5 {
+            let mut idx=index("bad",doc!{"is.sharpe":1});let o=idx.options.as_mut().unwrap();
+            match flag {0=>o.sparse=Some(true),1=>o.hidden=Some(true),2=>o.partial_filter_expression=Some(doc!{"type":"REGULAR"}),
+                3=>o.collation=Some(Collation::builder().locale("en".to_string()).build()),_=>{idx.keys=doc!{"is.sharpe":"hashed"};}}
+            assert_eq!(select_keyword_hint(&filter(),&doc!{"is.sharpe":-1},&[idx]),None);
+        }
+    }
+}

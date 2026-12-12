@@ -1,5 +1,5 @@
 //! Database-free tests for the shared page/count filter and total routing.
-//! Run: cargo test --offline --locked --bin quantnight-frontend datas::
+//! Run: cargo test --offline --locked -p quantnight-task-core data_panel::alpha_page_tests
 use super::*;
 use serde_json::json;
 
@@ -310,20 +310,20 @@ fn nonempty_count_preserves_existing_caller_options() {
 // both real count call sites pass these options, not live Mongo/Tauri execution.
 #[test]
 fn actual_count_callers_pass_scoped_options_and_keep_legacy_routing() {
-    let source = include_str!("datas.rs");
-    let count = source.split("pub async fn get_alpha_count(").nth(1).unwrap()
-        .split("pub async fn get_alpha_results(").next().unwrap();
-    let page = source.split("pub async fn get_alpha_results(").nth(1).unwrap()
+    let source = include_str!("data_panel.rs");
+    let count = source.split("pub async fn query_alpha_count(").nth(1).unwrap()
+        .split("async fn enrich_pnl_scores_and_submitted(").next().unwrap();
+    let page = source.split("async fn query_alpha_results_with_filter(").nth(1).unwrap()
         .split("pub struct PnlPoint").next().unwrap();
-    let compact = |s: &str| s.split_whitespace().collect::<String>();
+    let compact = |s: &str| s.split_whitespace().collect::<String>().replace(",)", ")");
     let count = compact(count);
     let page = compact(page);
-    assert!(count.contains("ifis_ra_query(&params){returnErr("));
-    assert!(count.contains("letfilter=build_alpha_filter(&params);"));
+    assert!(count.contains("ifis_ra_query(params){returnErr("));
+    assert!(count.contains("letfilter=build_alpha_filter(params);"));
     assert!(count.contains("letoptions=alpha_count_options(&filter,CountOptions::builder().max_time(std::time::Duration::from_secs(30)).build());"));
     assert!(count.contains("collection.count_documents(filter,options).await.map_err(|e|format!(\"DBcounterror:{e}\"))"));
     assert_eq!(count.matches(".count_documents(").count(), 1);
-    assert!(page.contains("ifshould_include_total(&params){let(count_res,cursor_res)=join!(collection.count_documents(filter.clone(),alpha_count_options(&filter,CountOptions::default())),collection.find(filter,find_options));"));
+    assert!(page.contains("ifshould_include_total(params){let(count_res,cursor_res)=join!(collection.count_documents(filter.clone(),alpha_count_options(&filter,CountOptions::default())),collection.find(filter,find_options));"));
     assert!(page.contains("(count_res.unwrap_or(0),cursor_res)"));
     assert!(page.contains("(0,collection.find(filter,find_options).await)"));
     let ra = page.split("ifis_ra_query{").nth(1).unwrap().split("}else{").next().unwrap();
@@ -333,4 +333,194 @@ fn actual_count_callers_pass_scoped_options_and_keep_legacy_routing() {
     for caller in [&count, &page] {
         assert!(!caller.contains("estimated_document_count"));
     }
+}
+
+fn lookup_query(value: serde_json::Value) -> SearchAlphaInAllCollectionsQuery {
+    serde_json::from_value(value).unwrap()
+}
+
+fn lookup_result(id: &str, region: &str) -> AlphaResult {
+    parse_alpha_document(
+        doc! {
+            "id": id, "type": "REGULAR",
+            "settings": {"region": region}, "regular": {"code": "rank(close)"},
+            "is": {"sharpe": 4.39, "fitness": 5.24},
+        },
+        None,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn lookup_batches_only_unresolved_ids_and_keeps_full_rows_and_source_order() {
+    let query = lookup_query(json!({
+        "ids": ["results-only", "shared", "missing", "shared", "submitted-only"],
+        "collection": "custom_results", "embedding": "selected-embedding"
+    }));
+    let mut calls = Vec::new();
+    let result = resolve_alpha_lookup(&query, |params, filter| {
+        let source = params.collection.as_deref().unwrap();
+        let ids: Vec<_> = filter
+            .get_document("id")
+            .unwrap()
+            .get_array("$in")
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(params.page_size, Some(ids.len() as u32));
+        assert_eq!(params.embedding.as_deref(), Some("selected-embedding"));
+        assert!(!should_include_total(&params));
+        assert_eq!(
+            filter.get_document("type").unwrap().get_str("$type"),
+            Ok("string")
+        );
+        calls.push((source.to_string(), ids));
+        let data = match source {
+            "custom_results" => vec![lookup_result("shared", "CHN")],
+            "alpha_results" => vec![lookup_result("results-only", "USA")],
+            "alpha_submitted" => vec![lookup_result("submitted-only", "EUR")],
+            _ => panic!("unexpected Alpha source {source}"),
+        };
+        std::future::ready(Ok(PagedResult {
+            data,
+            total: 0,
+            page: 1,
+            page_size: params.page_size.unwrap(),
+        }))
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        calls,
+        vec![
+            (
+                "custom_results".into(),
+                ["missing", "results-only", "shared", "submitted-only"]
+                    .map(String::from)
+                    .to_vec()
+            ),
+            (
+                "alpha_results".into(),
+                ["missing", "results-only", "submitted-only"]
+                    .map(String::from)
+                    .to_vec()
+            ),
+            (
+                "alpha_submitted".into(),
+                ["missing", "submitted-only"].map(String::from).to_vec()
+            ),
+        ]
+    );
+    let value = serde_json::to_value(result).unwrap();
+    let rows = value.as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|a| a["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["results-only", "shared", "submitted-only"]
+    );
+    assert_eq!(rows[1]["collection"], "custom_results");
+    assert_eq!(rows[1]["settings"]["region"], "CHN");
+    assert_eq!(rows[1]["alpha_type"], "REGULAR");
+    assert_eq!(rows[1]["fitness"], 5.24);
+    assert_eq!(rows[1]["code"], "rank(close)");
+}
+
+#[tokio::test]
+async fn lookup_does_not_treat_pnl_store_as_detail_and_preserves_single_wire_shape() {
+    for auxiliary in ["alpha_pnls", "alpha_correlations"] {
+        let query = lookup_query(json!({"id": "sample", "collection": auxiliary}));
+        let mut calls = Vec::new();
+        let result = resolve_alpha_lookup(&query, |params, filter| {
+            assert_eq!(filter.get_str("id"), Ok("sample"));
+            assert_eq!(params.page_size, Some(1));
+            let source = params.collection.unwrap();
+            let data = if source == "alpha_submitted" {
+                vec![lookup_result("sample", "EUR")]
+            } else {
+                vec![]
+            };
+            calls.push(source);
+            std::future::ready(Ok(PagedResult {
+                data,
+                total: 0,
+                page: 1,
+                page_size: 1,
+            }))
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls, ["alpha_results", "alpha_submitted"]);
+        let value = serde_json::to_value(result).unwrap();
+        assert_eq!(value["id"], "sample");
+        assert_eq!(value["collection"], "alpha_submitted");
+    }
+}
+
+#[tokio::test]
+async fn lookup_distinguishes_miss_from_read_error() {
+    let query = lookup_query(json!({"id": "missing"}));
+    let missing = resolve_alpha_lookup(&query, |_, _| {
+        std::future::ready(Ok(PagedResult {
+            data: vec![],
+            total: 0,
+            page: 1,
+            page_size: 1,
+        }))
+    })
+    .await
+    .unwrap();
+    assert_eq!(serde_json::to_value(missing).unwrap(), json!(null));
+    let mut attempted = Vec::new();
+    let result = resolve_alpha_lookup(&query, |params, _| {
+        attempted.push(params.collection.unwrap());
+        std::future::ready(Err("DB query error: test".into()))
+    })
+    .await;
+    assert_eq!(attempted, ["alpha_results", "alpha_submitted"]);
+    assert_eq!(result.unwrap_err(), "DB query error: test");
+}
+
+#[tokio::test]
+async fn lookup_uses_configured_sources_and_does_not_let_preferred_error_mask_a_hit() {
+    let query = lookup_query(json!({
+        "id": "sample", "collection": "unavailable",
+        "collections": ["alpha_results", "alpha_pnls", "private_results", "alpha_correlations", "invalid.name", "never-queried"]
+    }));
+    let mut requested = Vec::new();
+    let result = resolve_alpha_lookup(&query, |params, _| {
+        let source = params.collection.unwrap();
+        let result = if source == "unavailable" {
+            Err("preferred collection read failed".into())
+        } else {
+            Ok(PagedResult {
+                data: if source == "private_results" {
+                    vec![lookup_result("sample", "CHN")]
+                } else {
+                    vec![]
+                },
+                total: 0,
+                page: 1,
+                page_size: 1,
+            })
+        };
+        requested.push(source);
+        std::future::ready(result)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        requested,
+        [
+            "unavailable",
+            "alpha_results",
+            "alpha_submitted",
+            "private_results"
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(result).unwrap()["collection"],
+        "private_results"
+    );
 }

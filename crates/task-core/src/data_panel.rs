@@ -12,7 +12,7 @@ use futures_util::join;
 use futures_util::stream::TryStreamExt;
 use mongodb::{
     bson::{doc, Bson, Document},
-    options::{CountOptions, FindOneOptions, FindOptions, Hint, ListIndexesOptions},
+    options::{CountOptions, FindOptions, Hint, ListIndexesOptions},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value as JsonValue};
@@ -1546,6 +1546,15 @@ pub async fn query_alpha_results(
     config: &AppConfig,
     params: &AlphaQuery,
 ) -> Result<PagedResult<AlphaResult>, String> {
+    query_alpha_results_with_filter(client, config, params, build_alpha_filter(params)).await
+}
+
+async fn query_alpha_results_with_filter(
+    client: &mongodb::Client,
+    config: &AppConfig,
+    params: &AlphaQuery,
+    filter: Document,
+) -> Result<PagedResult<AlphaResult>, String> {
     let db = client.database(&config.mongodb.databases.alpha);
 
     let page = params.page.unwrap_or(1).max(1);
@@ -1557,7 +1566,6 @@ pub async fn query_alpha_results(
     let collection = db.collection::<mongodb::bson::Document>(&coll_name);
 
     let is_ra_query = is_ra_query(params);
-    let filter = build_alpha_filter(params);
 
     let sort_doc = if let Some(field) = &params.sort_field {
         let order = params.sort_order.unwrap_or(-1);
@@ -1912,30 +1920,33 @@ pub struct CorrResult {
 
 #[derive(Deserialize)]
 pub struct SearchAlphaInAllCollectionsQuery {
-    pub id: String,
+    #[serde(flatten)]
+    ids: AlphaLookupIds,
+    collection: Option<String>,
+    #[serde(default)]
+    collections: Vec<String>,
+    embedding: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AlphaLookupIds {
+    One { id: String },
+    Many { ids: Vec<String> },
+}
+
+#[derive(Serialize, Debug)]
 pub struct AlphaInCollectionResult {
-    pub id: String,
     pub collection: String,
-    pub region: String,
-    pub code: Option<String>,
-    pub sharpe: Option<f64>,
-    pub fitness: Option<f64>,
-    pub drawdown: Option<f64>,
-    pub returns: Option<f64>,
-    pub turnover: Option<f64>,
-    pub margin: Option<f64>,
-    pub date_created: Option<String>,
-    pub date_submitted: Option<String>,
-    pub os_sharpe: Option<f64>,
-    pub os_fitness: Option<f64>,
-    pub sub_universe_sharpe: Option<f64>,
-    pub message: Option<String>,
-    pub cluster_x: Option<f64>,
-    pub cluster_y: Option<f64>,
-    pub cluster_id: Option<serde_json::Value>,
+    #[serde(flatten)]
+    pub alpha: AlphaResult,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(untagged)]
+pub enum AlphaLookupResult {
+    One(Option<AlphaInCollectionResult>),
+    Many(Vec<AlphaInCollectionResult>),
 }
 
 pub async fn query_submission_stats(
@@ -2026,58 +2037,119 @@ pub async fn query_submission_stats(
     Ok(results)
 }
 
+fn alpha_lookup_sources(preferred: Option<&str>, configured: &[String]) -> Vec<String> {
+    let mut sources = Vec::new();
+    for source in preferred
+        .into_iter()
+        .chain(["alpha_results", "alpha_submitted"])
+        .chain(configured.iter().map(String::as_str))
+        .filter_map(sanitize_collection_name)
+    {
+        if !matches!(source.as_str(), "alpha_pnls" | "alpha_correlations")
+            && !sources.contains(&source)
+        {
+            sources.push(source);
+        }
+    }
+    sources
+}
+
+async fn resolve_alpha_lookup<F, Fut>(
+    query: &SearchAlphaInAllCollectionsQuery,
+    mut fetch: F,
+) -> Result<AlphaLookupResult, String>
+where
+    F: FnMut(AlphaQuery, Document) -> Fut,
+    Fut: std::future::Future<Output = Result<PagedResult<AlphaResult>, String>>,
+{
+    let ids = match &query.ids {
+        AlphaLookupIds::One { id } => std::slice::from_ref(id),
+        AlphaLookupIds::Many { ids } => ids.as_slice(),
+    };
+    let mut pending: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut found = HashMap::new();
+    let mut first_read_error = None;
+    let mut any_read_succeeded = false;
+
+    // Keep batches bounded without truncating the requested IDs. Read in
+    // source order; only unresolved IDs proceed to the next source.
+    for collection in alpha_lookup_sources(query.collection.as_deref(), &query.collections) {
+        if pending.is_empty() {
+            break;
+        }
+        let mut unresolved: Vec<_> = pending.iter().copied().collect();
+        unresolved.sort_unstable();
+        for batch in unresolved.chunks(500) {
+            let id = match batch {
+                [id] => Bson::from(*id),
+                _ => Bson::Document(doc! { "$in": batch }),
+            };
+            // A matching ID alone does not make a Mongo row an Alpha. For
+            // example, alpha_pnls/alpha_correlations are auxiliary records.
+            let filter = doc! { "id": id, "type": { "$type": "string", "$nin": ["", "UNKNOWN"] } };
+            let params = AlphaQuery {
+                collection: Some(collection.clone()),
+                embedding: query.embedding.clone(),
+                page: Some(1),
+                page_size: Some(batch.len() as u32),
+                include_total: Some(false),
+                ..Default::default()
+            };
+            let page = match fetch(params, filter).await {
+                Ok(page) => {
+                    any_read_succeeded = true;
+                    page
+                }
+                Err(error) => {
+                    eprintln!(
+                        "Alpha detail lookup failed for {collection} ({} IDs): {error}",
+                        batch.len()
+                    );
+                    first_read_error.get_or_insert(error);
+                    // An unavailable preferred collection must not mask an
+                    // accessible Alpha record in another approved source.
+                    continue;
+                }
+            };
+            for alpha in page.data {
+                if pending.remove(alpha.id.as_str()) {
+                    found.insert(
+                        alpha.id.clone(),
+                        AlphaInCollectionResult {
+                            collection: collection.clone(),
+                            alpha,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    if !any_read_succeeded {
+        if let Some(error) = first_read_error {
+            return Err(error);
+        }
+    }
+    Ok(match &query.ids {
+        AlphaLookupIds::One { id } => AlphaLookupResult::One(found.remove(id)),
+        AlphaLookupIds::Many { ids } => {
+            // Preserve request order, emitting a repeated ID only once.
+            AlphaLookupResult::Many(ids.iter().filter_map(|id| found.remove(id)).collect())
+        }
+    })
+}
+
+/// Preserve the desktop command contract; this is an exact detail lookup, not
+/// a discovery scan over arbitrary collections that happen to contain `id`.
 pub async fn query_alpha_in_all_collections(
     client: &mongodb::Client,
     config: &AppConfig,
     query: &SearchAlphaInAllCollectionsQuery,
-) -> Result<Option<AlphaInCollectionResult>, String> {
-    let db = client.database(&config.mongodb.databases.alpha);
-    let collection_names = db
-        .list_collection_names(None)
-        .await
-        .map_err(|e| format!("Failed to list collections: {}", e))?;
-
-    for coll_name in collection_names {
-        if coll_name.starts_with("system.") {
-            continue;
-        }
-        let collection = db.collection::<mongodb::bson::Document>(&coll_name);
-        let filter = doc! { "id": &query.id };
-        if let Ok(Some(doc)) = collection
-            .find_one(
-                filter,
-                FindOneOptions::builder()
-                    .projection(get_alpha_projection())
-                    .build(),
-            )
-            .await
-        {
-            if let Some(result) = parse_alpha_document(doc, None) {
-                return Ok(Some(AlphaInCollectionResult {
-                    id: result.id,
-                    collection: coll_name,
-                    region: result.region,
-                    code: result.code,
-                    sharpe: result.sharpe,
-                    fitness: result.fitness,
-                    drawdown: result.drawdown,
-                    returns: result.returns,
-                    turnover: result.turnover,
-                    margin: result.margin,
-                    date_created: result.date_created,
-                    date_submitted: result.date_submitted,
-                    os_sharpe: result.os_sharpe,
-                    os_fitness: result.os_fitness,
-                    sub_universe_sharpe: result.sub_universe_sharpe,
-                    message: result.message,
-                    cluster_x: result.cluster_x,
-                    cluster_y: result.cluster_y,
-                    cluster_id: result.cluster_id,
-                }));
-            }
-        }
-    }
-    Ok(None)
+) -> Result<AlphaLookupResult, String> {
+    resolve_alpha_lookup(query, |params, filter| async move {
+        query_alpha_results_with_filter(client, config, &params, filter).await
+    })
+    .await
 }
 
 fn write_optional_output(output: Option<&Path>, payload: &JsonValue) -> Result<(), String> {
@@ -2858,5 +2930,180 @@ pub async fn cmd_submission_stats(
             }
         }
         Err(e) => command_error("submission-stats", e),
+    }
+}
+
+#[cfg(test)]
+#[path = "alpha_page_tests.rs"]
+mod alpha_page_tests;
+
+#[cfg(test)]
+#[path = "ra_message_tests.rs"]
+mod ra_message_tests;
+
+#[cfg(test)]
+#[path = "ra_parent_page_tests.rs"]
+mod ra_parent_page_tests;
+
+#[cfg(test)]
+mod prod_correlation_tests {
+    use super::*;
+    use mongodb::bson::DateTime as BsonDateTime;
+
+    fn result(id: &str, current: Option<JsonValue>) -> AlphaResult {
+        let mut result = parse_alpha_document(
+            doc! { "id": id, "type": "REGULAR", "settings": { "region": "USA" } },
+            None,
+        )
+        .unwrap();
+        result.current_prod_correlation = current;
+        result
+    }
+
+    fn snapshot(value: f64, updated_at: &str) -> JsonValue {
+        serde_json::json!({ "value": value, "updatedAt": updated_at })
+    }
+
+    #[test]
+    fn batch_filter_includes_page_and_ra_children_but_no_other_ids() {
+        let mut parent = result("parent", None);
+        parent.children = Some(vec![result("child", None)]);
+        let results = vec![parent, result("regular", None)];
+        let ids = prod_correlation_ids(&results);
+        assert_eq!(ids.len(), 3);
+        let filter = prod_correlation_filter(ids);
+        assert_eq!(filter.get_str("mode").unwrap(), "prod");
+        let ids = filter.get_document("id").unwrap().get_array("$in").unwrap();
+        for id in ["parent", "child", "regular"] {
+            assert!(ids.iter().any(|item| item.as_str() == Some(id)));
+        }
+        assert_eq!(ids.len(), 3);
+    }
+
+    #[test]
+    fn joins_only_existing_rows_and_prod_mode() {
+        let mut results = vec![result("present", None)];
+        merge_prod_correlations(
+            &mut results,
+            vec![
+                doc! { "id": "present", "mode": "self", "value": 0.9 },
+                doc! { "id": "absent", "mode": "prod", "value": 0.8 },
+                doc! { "id": "present", "mode": "prod", "value": 0.0,
+                "updatedAt": BsonDateTime::from_millis(1_700_000_000_000_i64) },
+            ],
+        );
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].current_prod_correlation.as_ref().unwrap()["value"],
+            0.0
+        );
+        assert!(results[0].current_prod_correlation.as_ref().unwrap()["updatedAt"].is_string());
+    }
+
+    #[test]
+    fn newest_valid_snapshot_wins_and_equal_or_unknown_time_keeps_existing() {
+        let old = "2024-01-01T00:00:00Z";
+        let new = "2024-01-02T00:00:00Z";
+        let mut results = vec![
+            result("newer_fallback", Some(snapshot(0.1, old))),
+            result("older_fallback", Some(snapshot(0.2, new))),
+            result("equal", Some(snapshot(0.3, new))),
+            result("unknown", Some(serde_json::json!({"value": 0.4}))),
+            result("missing", None),
+        ];
+        merge_prod_correlations(
+            &mut results,
+            vec![
+                doc! { "id": "newer_fallback", "mode": "prod", "value": 0.5, "updatedAt": new },
+                doc! { "id": "older_fallback", "mode": "prod", "value": 0.6, "updatedAt": old },
+                doc! { "id": "equal", "mode": "prod", "value": 0.7, "updatedAt": new },
+                doc! { "id": "unknown", "mode": "prod", "value": 0.8, "updatedAt": new },
+                doc! { "id": "missing", "mode": "prod", "value": 0.9, "updatedAt": old },
+            ],
+        );
+        let values: Vec<_> = results
+            .iter()
+            .map(|r| {
+                r.current_prod_correlation.as_ref().unwrap()["value"]
+                    .as_f64()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(values, vec![0.5, 0.2, 0.3, 0.4, 0.9]);
+        assert_eq!(
+            correlation_timestamp(
+                &serde_json::json!({"updatedAt": {"$date": {"$numberLong": "1704067200000"}}})
+            ),
+            Some(1_704_067_200_000)
+        );
+    }
+
+    #[test]
+    fn existing_bson_timestamp_is_comparable_to_fallback() {
+        let mut results = vec![parse_alpha_document(
+            doc! {
+                "id": "bson", "type": "REGULAR", "settings": { "region": "USA" },
+                "currentProdCorrelation": { "value": 0.2,
+                    "updatedAt": BsonDateTime::from_millis(1_704_067_200_000) }
+            },
+            None,
+        )
+        .unwrap()];
+        merge_prod_correlations(
+            &mut results,
+            vec![doc! { "id": "bson", "mode": "prod", "value": 0.4,
+            "updatedAt": BsonDateTime::from_millis(1_704_153_600_000) }],
+        );
+        assert_eq!(
+            results[0].current_prod_correlation.as_ref().unwrap()["value"],
+            0.4
+        );
+    }
+
+    #[test]
+    fn duplicate_fallback_docs_choose_newest_independent_of_cursor_order() {
+        let earlier = doc! { "id": "dup", "mode": "prod", "value": 0.1,
+        "updatedAt": BsonDateTime::from_millis(1_704_067_200_000) };
+        let later = doc! { "id": "dup", "mode": "prod", "value": 0.9,
+        "updatedAt": BsonDateTime::from_millis(1_704_153_600_000) };
+        for docs in [
+            vec![later.clone(), earlier.clone()],
+            vec![earlier.clone(), later.clone()],
+        ] {
+            let mut results = vec![result("dup", None)];
+            merge_prod_correlations(&mut results, docs);
+            assert_eq!(
+                results[0].current_prod_correlation.as_ref().unwrap()["value"],
+                0.9
+            );
+        }
+    }
+
+    #[test]
+    fn children_are_enriched_and_null_fallback_does_not_erase_existing() {
+        let mut parent = result("parent", None);
+        parent.children = Some(vec![result("child", None)]);
+        let mut results = vec![
+            parent,
+            result("already", Some(snapshot(0.2, "2024-01-01T00:00:00Z"))),
+        ];
+        merge_prod_correlations(
+            &mut results,
+            vec![
+                doc! { "id": "child", "mode": "prod", "value": 0.7 },
+                doc! { "id": "already", "mode": "prod", "value": Bson::Null },
+            ],
+        );
+        assert_eq!(
+            results[0].children.as_ref().unwrap()[0]
+                .current_prod_correlation
+                .as_ref()
+                .unwrap()["value"],
+            0.7
+        );
+        assert_eq!(
+            results[1].current_prod_correlation.as_ref().unwrap()["value"],
+            0.2
+        );
     }
 }

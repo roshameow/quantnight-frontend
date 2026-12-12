@@ -1,7 +1,5 @@
 //! Read-only, database-free regression tests for RA child exclusion/aggregation.
-//! Run the binary target: `cargo test --bin quantnight-frontend datas::ra_message_tests`.
-//! The library target does not include datas.rs. These helper tests do not prove
-//! parent Mongo filter construction or the independently fetched PnL chart path.
+//! These helper tests do not execute the independently fetched PnL chart path.
 use super::*;
 
 const EXCLUDED: &str = "LOW_ROBUST_UNIVERSE_RETURNS";

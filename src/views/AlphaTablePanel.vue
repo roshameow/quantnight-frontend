@@ -214,6 +214,16 @@ const { columns } = useAlphaTableColumns({
 });
 
 // --- Data Fetching ---
+// Stamp the collection from the delivered request (including nested RA rows),
+// not the mutable filters when the context menu is used.
+function withRowCollection(row, collection) {
+  return {
+    ...row,
+    collection: row.collection || collection,
+    ...(row.children && { children: row.children.map(child => withRowCollection(child, collection)) }),
+  };
+}
+
 let deliveredRows = null;
 let uiGeneration = 0;
 const listLoader = createAlphaListLoader({
@@ -227,7 +237,7 @@ const listLoader = createAlphaListLoader({
     }
     if (deliveredRows !== state.rows) {
       deliveredRows = state.rows;
-      data.value = state.rows;
+      data.value = state.rows.map(row => withRowCollection(row, state.params.collection));
       corrLoading.value = false;
     }
     rowsLoading.value = state.loading;

@@ -145,6 +145,9 @@
               全不选
             </n-button>
           </div>
+          <n-button size="tiny" @click="refreshAlphaDetails()" :disabled="searchResults.length === 0 && selectedAlphaIds.size === 0" style="width: 100%; margin-bottom: 8px">
+            刷新详情
+          </n-button>
           <n-button size="tiny" type="error" @click="clearAlphaList" :disabled="searchResults.length === 0 && selectedAlphaIds.size === 0" style="width: 100%">
             清空列表
           </n-button>
@@ -289,7 +292,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, nextTick, markRaw, h } from "vue";
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw, h } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useConfigStore } from "../stores/configStore";
 import { useAnalysisStore } from "../stores/analysisStore";
@@ -302,6 +305,7 @@ import { GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, Vi
 import { CanvasRenderer } from "echarts/renderers";
 import { useMessage, useDialog, NButton } from 'naive-ui';
 import { useAlphaTableColumns } from "../composables/useAlphaTableColumns.js";
+import { alphaCollection, lookupAlphaDetail, lookupAlphaDetails, lookupAnalysisRows, pnlSourcesFor } from "../utils/analysisAlphaDetails.js";
 import "../assets/table-styles.css";
 
 // Register ECharts components
@@ -332,6 +336,11 @@ const dialog = useDialog();
 const searchLoading = ref(false);
 const newQueryName = ref("");
 const newAlphaId = ref("");
+let listLoadVersion = 0;
+let refreshVersion = 0;
+let disposed = false;
+const pendingAdds = new Map();
+const pendingPnls = new Map();
 
 const historyOptions = computed(() => {
   const queries = queryStore.getQueriesByType('analysis');
@@ -436,6 +445,7 @@ function selectAlphasInCluster(clusterId) {
   if (allSelected) {
     // If all are selected, deselect them
     alphaIdsInCluster.forEach(id => {
+      deselectPendingAdd(id);
       newIdSet.delete(id);
       newMap.delete(id);
     });
@@ -962,13 +972,7 @@ const chartOption = computed(() => {
           `;
         }
 
-        // Search in searchResults first, then in selectedAlphasMap
-        let alpha = searchResults.value.find(a => a.id === alphaId);
-        if (!alpha && selectedAlphasMap.value.has(alphaId)) {
-            alpha = selectedAlphasMap.value.get(alphaId);
-        }
-        
-        // Basic display if alpha details not found
+        const alpha = analysisRow(alphaId);
         if (!alpha) {
           return `<div style="font-weight: bold; padding: 4px;">${alphaId}</div>`;
         }
@@ -1234,70 +1238,106 @@ function processZoomParam(param) {
   }
 }
 
-async function searchAlphas(keepSelection = false) {
-  if (!keepSelection) {
-    // Clear previous selections for a new search
-    selectedAlphaIds.value = new Set();
-    selectedAlphasMap.value = new Map();
-  }
+function analysisRow(id) {
+  return selectedAlphasMap.value.get(id) ?? searchResults.value.find(alpha => alpha.id === id);
+}
 
-  let queryToUse = searchQuery.value.trim();
-  let collectionToUse = selectedCollection.value;
-  let regionToUse = region.value.trim() || null;
-  let delayToUse = delay.value.trim() ? parseInt(delay.value.trim()) : null;
-  let pageSize = 1000;
+function analysisCollection(id) {
+  return alphaCollection(selectedAlphasMap.value.get(id))
+    ?? alphaCollection(searchResults.value.find(alpha => alpha.id === id));
+}
 
-  // 只保存搜索框内的字符串到历史记录
-  if (!keepSelection && queryToUse && queryToUse !== "{}") {
-    queryStore.addQuery('analysis', queryToUse);
-  }
+function configuredAlphaCollections() {
+  return configStore.dataFilterOptions.map(option => option.value).filter(value => typeof value === 'string');
+}
 
-  // If refreshing, build query from existing results, ignoring UI filters
-  if (keepSelection && searchResults.value.length > 0) {
-    const currentAlphaIds = searchResults.value.map(alpha => alpha.id);
-    const inQuery = { id: { $in: currentAlphaIds } };
-    queryToUse = JSON.stringify(inQuery);
-    regionToUse = null;
-    delayToUse = null;
-    pageSize = currentAlphaIds.length;
-  }
-
+function startListLoad() {
+  pendingAdds.clear();
+  refreshVersion++;
   searchLoading.value = true;
-  try {
-    // 如果查询为空或者是{}，则查询所有数据
-    const searchParam = (queryToUse === "" || queryToUse === "{}") ? null : queryToUse;
-    
-    const params = {
-      collection: collectionToUse,
-      embedding: embedding?.value || null,
-      query: searchParam,
-      region: regionToUse,
-      delay: delayToUse,
-      page: 1,
-      page_size: pageSize,
-    };
+  return ++listLoadVersion;
+}
 
-    console.log("搜索参数:", params);
+function invalidateListLoad() {
+  listLoadVersion++;
+  searchLoading.value = false;
+}
+
+async function searchAlphas() {
+  const version = startListLoad();
+  selectedAlphaIds.value = new Set();
+  selectedAlphasMap.value = new Map();
+
+  const query = searchQuery.value.trim();
+  const collection = selectedCollection.value;
+  if (query && query !== "{}") queryStore.addQuery('analysis', query);
+
+  const params = {
+    collection,
+    embedding: embedding.value || null,
+    query: query === "{}" ? null : query || null,
+    region: region.value.trim() || null,
+    delay: delay.value.trim() ? parseInt(delay.value.trim()) : null,
+    page: 1,
+    page_size: 1000,
+  };
+
+  try {
     const result = await invoke("get_alpha_results", { params });
-    console.log("搜索结果:", result);
-    
-    // Inject collection into each result item so loadPNL knows where to find it
-    const resultsWithCollection = (result.data || []).map(item => ({
-      ...item,
-      collection: collectionToUse
-    }));
-    
-    console.log("Full search results from backend:", resultsWithCollection);
-    searchResults.value = resultsWithCollection;
+    if (version !== listLoadVersion) return;
+    refreshVersion++;
+    searchResults.value = (result.data || []).map(item => ({ ...item, collection }));
   } catch (e) {
+    if (version !== listLoadVersion) return;
     console.error("Error searching alphas:", e);
-    // On new search, clear results. On refresh, maybe keep old data?
-    if (!keepSelection) {
-      searchResults.value = [];
-    }
+    refreshVersion++;
+    searchResults.value = [];
   } finally {
-    searchLoading.value = false;
+    if (version === listLoadVersion) searchLoading.value = false;
   }
+}
+
+async function refreshAlphaDetails({ notify = true } = {}) {
+  // Capture identities for resolving sources, but do not restore a selection or
+  // reinsert a removed row just because it was visible when the request started.
+  const rowsAtStart = new Map(searchResults.value.map(row => [row.id, row]));
+  const selectedAtStart = new Map(selectedAlphasMap.value);
+  const requested = new Map(rowsAtStart);
+  for (const [id, row] of selectedAtStart) {
+    if (alphaCollection(row) || !requested.has(id)) requested.set(id, row);
+  }
+  if (requested.size === 0) return;
+  const version = ++refreshVersion;
+  const embeddingAtStart = embedding.value;
+  const isCurrent = () => version === refreshVersion && embeddingAtStart === embedding.value;
+
+  try {
+    const found = await lookupAnalysisRows(invoke, requested, embeddingAtStart, configuredAlphaCollections());
+    if (!isCurrent()) return;
+    const refreshed = (row) => (
+      row === rowsAtStart.get(row.id) || row === selectedAtStart.get(row.id)
+        ? found.get(row.id) ?? row
+        : row
+    );
+    searchResults.value = searchResults.value.map(refreshed);
+    selectedAlphasMap.value = new Map(Array.from(selectedAlphasMap.value, ([id, row]) => [id, refreshed(row)]));
+    const missing = [...requested.keys()].filter(id => !found.has(id));
+    if (missing.length) {
+      console.warn('No Alpha details found during refresh:', missing);
+      if (notify) message.warning(`${missing.length} 个 Alpha 未找到详情，已保留原有记录`);
+    } else if (notify) {
+      message.success('已刷新 Alpha 详情');
+    }
+  } catch (error) {
+    if (!isCurrent()) return;
+    console.error('Error refreshing Alpha details:', error);
+    if (notify) message.error('刷新 Alpha 详情失败，已保留原有记录');
+  }
+}
+
+function deselectPendingAdd(id) {
+  const request = pendingAdds.get(id);
+  if (request) request.select = false;
 }
 
 function toggleAlphaSelection(alphaId) {
@@ -1305,6 +1345,7 @@ function toggleAlphaSelection(alphaId) {
   const newMap = new Map(selectedAlphasMap.value);
 
   if (newIdSet.has(alphaId)) {
+    deselectPendingAdd(alphaId);
     newIdSet.delete(alphaId);
     newMap.delete(alphaId);
   } else {
@@ -1330,6 +1371,7 @@ function toggleAlphaSelection(alphaId) {
 }
 
 function removeAlpha(alphaId) {
+  pendingAdds.delete(alphaId);
   // 从搜索结果中移除
   searchResults.value = searchResults.value.filter(alpha => alpha.id !== alphaId);
 
@@ -1351,6 +1393,9 @@ function clearSelections() {
 }
 
 function clearAlphaList() {
+  invalidateListLoad();
+  refreshVersion++;
+  pendingAdds.clear();
   searchResults.value = [];
   selectedAlphaIds.value = new Set(); // Also clear selections when clearing the list
   selectedAlphasMap.value = new Map(); // Also clear selections when clearing the list
@@ -1373,73 +1418,59 @@ function selectAll() {
 }
 
 function deselectAll() {
-  selectedAlphaIds.value = new Set();
-  selectedAlphasMap.value = new Map();
+  for (const request of pendingAdds.values()) request.select = false;
+  clearSelections();
   message.success('已清除所有选择');
   // 不重置缩放状态，保持用户当前的缩放位置
 }
 
+function selectAnalysisAlpha(alpha) {
+  selectedAlphaIds.value = new Set(selectedAlphaIds.value).add(alpha.id);
+  selectedAlphasMap.value = new Map(selectedAlphasMap.value).set(alpha.id, alpha);
+}
+
 async function addAlpha() {
   const alphaId = newAlphaId.value.trim();
-  if (!alphaId) return;
-  
-  // 检查是否已经在选择中
-  if (selectedAlphaIds.value.has(alphaId)) {
-    message.info(`Alpha ID "${alphaId}" 已在选择中`);
-    newAlphaId.value = ""; // 清空输入框
+  if (!alphaId || pendingAdds.has(alphaId)) return;
+
+  const cached = analysisRow(alphaId);
+  // Full rows have settings; old hand-built rows may be truncated even if their region is known.
+  if (alphaCollection(cached) && cached.region && cached.region !== "Unknown" && "settings" in cached) {
+    if (selectedAlphaIds.value.has(alphaId)) {
+      message.info(`Alpha ID "${alphaId}" 已在选择中`);
+    } else {
+      selectAnalysisAlpha(cached);
+      message.success(`已添加 Alpha ID "${alphaId}"`);
+    }
+    newAlphaId.value = "";
     return;
   }
-  
-  // 检查是否在搜索结果中存在
-  const exists = searchResults.value.some(alpha => alpha.id === alphaId);
-  
-  if (!exists) {
-    // 如果不在搜索结果中，尝试从alpha_db的所有collection中搜索
-    try {
-      const result = await invoke("search_alpha_in_all_collections", { query: { id: alphaId } });
-      if (result) {
-        // 找到了alpha，添加到搜索结果中，并存储collection信息
-        searchResults.value.push({
-          id: alphaId,
-          region: result.region || "Unknown",
-          sharpe: result.sharpe,
-          fitness: result.fitness,
-          sub_universe_sharpe: result.sub_universe_sharpe,
-          returns: result.returns,
-          turnover: result.turnover,
-          margin: result.margin,
-          code: result.code,
-          message: result.message,
-          date_created: result.date_created,
-          collection: result.collection // 存储collection信息
-        });
-        
-        // 加载这个alpha的PNL数据，传入正确的collection
-        loadPNL(alphaId, result.collection);
-      } else {
-        message.warning(`Alpha ID "${alphaId}" 未在alpha_db中找到`);
-        return;
-      }
-    } catch (error) {
-      console.error(`Error searching for alpha ${alphaId}:`, error);
-      message.error(`搜索Alpha ID "${alphaId}" 时出错`);
+
+  const request = { select: true };
+  pendingAdds.set(alphaId, request);
+  try {
+    const collection = analysisCollection(alphaId) ?? selectedCollection.value;
+    const alpha = await lookupAlphaDetail(invoke, alphaId, embedding.value, collection, configuredAlphaCollections());
+    if (pendingAdds.get(alphaId) !== request) return;
+    if (!alpha) {
+      message.warning(`Alpha ID "${alphaId}" 未找到详情（仅有 PnL 记录时无法添加）`);
       return;
     }
-  }
-  
-  // Ensure the alpha object is available (it was just added to searchResults if it wasn't there)
-  const alpha = searchResults.value.find(a => a.id === alphaId);
-  if (alpha) {
-    const newIdSet = new Set(selectedAlphaIds.value);
-    const newMap = new Map(selectedAlphasMap.value);
-    newIdSet.add(alphaId);
-    newMap.set(alphaId, alpha);
-    selectedAlphaIds.value = newIdSet;
-    selectedAlphasMap.value = newMap;
-  }
 
-  newAlphaId.value = ""; // 清空输入框
-  message.success(`已添加 Alpha ID "${alphaId}"`);
+    searchResults.value = searchResults.value.some(row => row.id === alphaId)
+      ? searchResults.value.map(row => row.id === alphaId ? alpha : row)
+      : [...searchResults.value, alpha];
+    if (request.select || selectedAlphaIds.value.has(alphaId)) selectAnalysisAlpha(alpha);
+
+    if (newAlphaId.value.trim() === alphaId) newAlphaId.value = "";
+    message.success(`已添加 Alpha ID "${alphaId}"`);
+  } catch (error) {
+    if (pendingAdds.get(alphaId) !== request) return;
+    console.error(`Error searching for alpha ${alphaId}:`, error);
+    message.error(`搜索Alpha ID "${alphaId}" 时出错`);
+  } finally {
+    if (pendingAdds.get(alphaId) === request) pendingAdds.delete(alphaId);
+  }
 }
 
 function removeSelectedAlpha() {
@@ -1448,7 +1479,7 @@ function removeSelectedAlpha() {
     return;
   }
   
-  const selectedArray = Array.from(selectedAlphaIds.value);
+  selectedAlphaIds.value.forEach(id => pendingAdds.delete(id));
   const originalLength = searchResults.value.length;
   
   // 从搜索结果中移除选中的Alpha (Visual removal from list if present)
@@ -1501,151 +1532,102 @@ async function exportSelection() {
   }
 }
 
-async function importSelection() {
+async function importAlphaIds(ids, version) {
+  const uniqueIds = [...new Set(ids)];
+  const found = await lookupAlphaDetails(invoke, uniqueIds, embedding.value, undefined, configuredAlphaCollections());
+  if (version !== listLoadVersion) return;
+
+  const foundIds = new Set(found.map(alpha => alpha.id));
+  const notFoundIds = uniqueIds.filter(id => !foundIds.has(id));
+  refreshVersion++;
+  searchResults.value = found;
+  selectedAlphaIds.value = new Set();
+  selectedAlphasMap.value = new Map();
+
+  if (notFoundIds.length) {
+    message.warning(`成功导入 ${found.length} 个Alpha，${notFoundIds.length} 个ID未找到详情: ${notFoundIds.join(', ')}`);
+  } else {
+    message.success(`成功导入 ${found.length} 个Alpha`);
+  }
+}
+
+function importSelection() {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = '.json';
   input.onchange = async (event) => {
     const file = event.target.files[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-      try {
-        const ids = JSON.parse(e.target.result);
-        if (!Array.isArray(ids)) {
-          message.error('导入文件格式错误');
-          return;
-        }
-
-        searchLoading.value = true;
-        
-        // Step 1: Validate IDs and get their collections
-        const initialSearchPromises = ids.map(id =>
-          invoke("search_alpha_in_all_collections", { query: { id } })
-        );
-        const initialResults = await Promise.all(initialSearchPromises);
-
-        const foundAlphas = initialResults.filter(r => r != null);
-        const notFoundIds = ids.filter(id => !foundAlphas.some(a => a.id === id));
-
-        // Step 2: Group found alphas by collection
-        const alphasByCollection = new Map();
-        foundAlphas.forEach(alpha => {
-          if (!alphasByCollection.has(alpha.collection)) {
-            alphasByCollection.set(alpha.collection, []);
-          }
-          alphasByCollection.get(alpha.collection).push(alpha.id);
-        });
-
-        // Step 3: Fetch full alpha data with embedding, in parallel for each collection
-        const fetchPromises = [];
-        for (const [collection, alphaIds] of alphasByCollection.entries()) {
-          const params = {
-            collection: collection,
-            embedding: embedding?.value || null,
-            query: JSON.stringify({ id: { $in: alphaIds } }),
-            region: null,
-            delay: null,
-            page: 1,
-            page_size: alphaIds.length,
-          };
-          fetchPromises.push(invoke("get_alpha_results", { params }));
-        }
-
-        const pagedResults = await Promise.all(fetchPromises);
-        
-        // Step 4: Combine results and update UI
-        const finalResults = pagedResults.flatMap(p => p.data || []);
-        
-        const resultsWithCollection = finalResults.map((item, index) => {
-            // Find the original collection since get_alpha_results does not return it.
-            const originalAlpha = foundAlphas.find(a => a.id === item.id);
-            return {
-                ...item,
-                collection: originalAlpha ? originalAlpha.collection : 'unknown'
-            };
-        });
-
-        searchResults.value = resultsWithCollection;
-        selectedAlphaIds.value = new Set();
-        selectedAlphasMap.value = new Map();
-
-        // Step 5: Show result message
-        if (notFoundIds.length > 0) {
-          message.warning(`成功导入 ${foundAlphas.length} 个Alpha，${notFoundIds.length} 个ID未在alpha_db中找到: ${notFoundIds.join(', ')}`);
-        } else {
-          message.success(`成功导入 ${foundAlphas.length} 个Alpha`);
-        }
-
-      } catch (error) {
-        console.error("导入失败:", error);
-        message.error('导入文件解析失败或过程中出错');
-      } finally {
-        searchLoading.value = false;
+    if (!file || disposed) return;
+    const version = startListLoad();
+    try {
+      const ids = JSON.parse(await file.text());
+      if (version !== listLoadVersion) return;
+      if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) {
+        message.error('导入文件格式错误');
+        return;
       }
-    };
-    reader.readAsText(file);
+      await importAlphaIds(ids, version);
+    } catch (error) {
+      if (version !== listLoadVersion) return;
+      console.error("导入失败:", error);
+      message.error('导入文件解析失败或过程中出错');
+    } finally {
+      if (version === listLoadVersion) searchLoading.value = false;
+    }
   };
   input.click();
 }
-async function loadPNL(id, collection = null) {
-  console.trace(`loadPNL called for ID: ${id}`);
-  if (loadingSet.value.has(id) || pnlDataMap.value[id] !== undefined) return;
+
+async function loadPNL(id) {
+  const cache = pnlDataMap.value;
+  const sources = pnlSourcesFor(cache);
+  const preference = analysisCollection(id);
+  if (cache[id] !== undefined && (!preference || sources.get(id) === preference)) return;
+  const pending = pendingPnls.get(id);
+  if (pending?.cache === cache && pending.preference === preference) return;
+
+  const request = { cache, preference };
+  pendingPnls.set(id, request);
+  if (cache[id] !== undefined) delete cache[id]; // Do not show PnL from another source.
   loadingSet.value.add(id);
+  const isCurrent = () => pendingPnls.get(id) === request && pnlDataMap.value === cache
+    && analysisCollection(id) === preference;
+  let collection = preference;
   try {
-    // 如果没有指定collection，尝试从搜索结果中获取存储的collection信息
-    let queryCollection = collection;
-    
-    if (!queryCollection) {
-      // 首先尝试从搜索结果中获取collection信息
-      const alphaInSearchResults = searchResults.value.find(alpha => alpha.id === id);
-      if (alphaInSearchResults && alphaInSearchResults.collection) {
-        queryCollection = alphaInSearchResults.collection;
-        console.log(`从搜索结果中找到Alpha ${id} 在collection: ${queryCollection}`);
-      } else {
-        // 如果搜索结果中没有，则从alpha_db的所有collection中搜索
-        try {
-          const result = await invoke("search_alpha_in_all_collections", { query: { id } });
-          if (result && result.collection) {
-            queryCollection = result.collection;
-            console.log(`从数据库中找到Alpha ${id} 在collection: ${queryCollection}`);
-          } else {
-            console.error(`Alpha ${id} 未在任何collection中找到`);
-            pnlDataMap.value[id] = null;
-            loadingSet.value.delete(id);
-            return;
-          }
-        } catch (error) {
-          console.error(`Error finding collection for alpha ${id}:`, error);
-          pnlDataMap.value[id] = null;
-          loadingSet.value.delete(id);
-          return;
-        }
+    if (!collection) {
+      const result = await lookupAlphaDetail(invoke, id, null, null, configuredAlphaCollections());
+      if (!isCurrent()) return;
+      collection = result?.collection;
+      if (!collection) {
+        console.warn(`Alpha ${id} 未找到详情，无法确定 PnL 来源`);
+        cache[id] = null;
+        return;
       }
     }
-    
-    const query = { id, collection: queryCollection };
-    console.log("加载PNL数据，查询参数:", query);
-    const result = await invoke("get_pnl_by_id", { query });
-    console.log(`加载PNL数据成功，Alpha ID: ${id}, 数据点数: ${result.pnl_series?.length || 0}`);
-    pnlDataMap.value[id] = markRaw(result.pnl_series); // Use markRaw to prevent deep reactivity
-  } catch (e) {
-    console.error("Error loading PnL:", e);
-    pnlDataMap.value[id] = null;
+
+    const result = await invoke("get_pnl_by_id", { query: { id, collection } });
+    if (!isCurrent()) return;
+    sources.set(id, collection);
+    cache[id] = result?.pnl_series ? markRaw(result.pnl_series) : null;
+  } catch (error) {
+    if (!isCurrent()) return;
+    console.error(`Error loading PnL for alpha ${id}:`, error);
+    sources.set(id, collection);
+    cache[id] = null;
   } finally {
-    loadingSet.value.delete(id);
+    if (pendingPnls.get(id) === request) {
+      pendingPnls.delete(id);
+      loadingSet.value.delete(id);
+    }
   }
 }
 
 // --- Watchers ---
-watch(embedding, (newValue, oldValue) => {
-  if (newValue !== oldValue && searchResults.value.length > 0) {
-    searchAlphas(true); // Keep selection when changing embedding
-  }
-});
+watch(embedding, () => refreshAlphaDetails({ notify: false }));
 
-watch([showAveragePnL, selectedAlphaIds, pnlDataMap], async () => {
+watch([showAveragePnL, selectedAlphaIds, selectedAlphasMap, pnlDataMap], async (_value, _oldValue, onCleanup) => {
+  let current = true;
+  onCleanup(() => { current = false; });
   if (!showAveragePnL.value || selectedAlphaIds.value.size === 0) {
     averageMetrics.value = { sharpe: 0, returns: 0, turnover: 0, margin: 0, fitness: 0, drawdown: 0, predictedScore: 0 };
     return;
@@ -1684,6 +1666,7 @@ watch([showAveragePnL, selectedAlphaIds, pnlDataMap], async () => {
       avgTurnover: avgTurnover,
       avgReturns: avgReturn
     });
+    if (!current) return;
 
     // Margin = (Return * 2) / Turnover / 1000
     const avgMargin = avgTurnover > 0 ? ((avgReturn * 2) / avgTurnover) / 1000 : 0;
@@ -1701,6 +1684,7 @@ watch([showAveragePnL, selectedAlphaIds, pnlDataMap], async () => {
       predictedScore: result.predicted_score
     };
   } catch (e) {
+    if (!current) return;
     console.error("Error calculating average metrics:", e);
     averageMetrics.value = { sharpe: 0, returns: 0, turnover: 0, margin: 0, fitness: 0, drawdown: 0, predictedScore: 0 };
   }
@@ -1709,7 +1693,7 @@ watch([showAveragePnL, selectedAlphaIds, pnlDataMap], async () => {
 watch(alphasToDisplay, (alphas) => {
   if (alphas && alphas.length > 0) {
     alphas.forEach(alpha => {
-      if (alpha && alpha.id && pnlDataMap.value[alpha.id] === undefined) {
+      if (alpha?.id) {
         loadPNL(alpha.id);
       }
     });
@@ -1717,6 +1701,14 @@ watch(alphasToDisplay, (alphas) => {
 }, { deep: true, immediate: true });
 
 // --- Lifecycle ---
+onBeforeUnmount(() => {
+  disposed = true;
+  invalidateListLoad();
+  refreshVersion++;
+  pendingAdds.clear();
+  pendingPnls.clear();
+});
+
 onMounted(() => {
   // Set default embedding if not set
   if (!embedding.value && configStore.embeddingOptions.length > 0) {
