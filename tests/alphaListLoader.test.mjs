@@ -766,7 +766,6 @@ function mountAnalysis(t, { rows = [], selected = [], deferPnl = false, dataFilt
   const script = compileScript(descriptor, { id: 'analysis-test' }).content
     .replace(/^import .*;\n/gm, '').replace('export default', 'return');
   const messages = [];
-  const input = { click() {} };
   const dependencies = {
     ...analysisDetails, storeToRefs,
     ref: Vue.ref, computed: Vue.computed, watch: Vue.watch, onMounted: Vue.onMounted,
@@ -779,7 +778,6 @@ function mountAnalysis(t, { rows = [], selected = [], deferPnl = false, dataFilt
     ])),
     useDialog: () => ({}), useQueryStore: () => ({ getQueriesByType: () => [], addQuery() {} }),
     useConfigStore: () => ({ embeddingOptions: [], dataFilterOptions }), useAnalysisStore: () => analysis,
-    document: { createElement: () => input },
     invoke(command, args) {
       const result = h.invoke(command, args);
       if (command === 'get_pnl_by_id' && !deferPnl) h.calls.at(-1).resolve({ pnl_series: [] });
@@ -804,8 +802,7 @@ function mountAnalysis(t, { rows = [], selected = [], deferPnl = false, dataFilt
     details: () => h.calls.filter(call => call.command === 'search_alpha_in_all_collections'),
     pnls: () => h.calls.filter(call => call.command === 'get_pnl_by_id'),
     importIds(ids) {
-      state.importSelection();
-      return input.onchange({ target: { files: [{ text: async () => JSON.stringify(ids) }] } });
+      return state.importJsonText(JSON.stringify(ids));
     },
   };
 }
@@ -1052,4 +1049,33 @@ test('Analysis refresh recomputes selected averages from updated details when Pn
   initial.resolve({ sharpe: 1 });
   await Vue.nextTick();
   assert.equal(h.state.averageMetrics.value.sharpe, 3);
+});
+
+test('Analysis importSelection uses native dialog, deduplicates open calls, handles cancel and errors', async (t) => {
+  const h = mountAnalysis(t);
+  const openCalls = () => h.calls.filter(call => call.command === 'open_json_file');
+
+  const first = h.state.importSelection();
+  const second = h.state.importSelection();
+  assert.equal(openCalls().length, 1);
+  openCalls()[0].resolve(null);
+  await Promise.all([first, second]);
+  assert.equal(h.details().length, 0);
+  assert.equal(h.state.searchLoading.value, false);
+
+  const failing = h.state.importSelection();
+  assert.equal(openCalls().length, 2);
+  openCalls()[1].reject(new Error('dialog failed'));
+  await failing;
+  assert.match(h.messages.at(-1).detail, /打开文件失败/);
+
+  const importing = h.state.importSelection();
+  assert.equal(openCalls().length, 3);
+  openCalls()[2].resolve(JSON.stringify(['x']));
+  await flush();
+  assert.equal(h.details().length, 1);
+  assert.deepEqual(h.details()[0].args, { query: { ids: ['x'], embedding: 'original_embed' } });
+  h.details()[0].resolve([alphaRow('x', 'alpha_results')]);
+  await importing;
+  assert.deepEqual(h.analysis.searchResults.map(row => row.id), ['x']);
 });

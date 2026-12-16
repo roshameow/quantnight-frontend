@@ -101,6 +101,7 @@ fn main() {
             commands::save_button_mappings,
             commands::restart_app,
             file_commands::save_dialog, // Add file dialog command
+            file_commands::open_json_file,
             file_commands::write_file, // Add write file command
             metrics::calculate_pnl_metrics, // Add metrics calculation command
         ])

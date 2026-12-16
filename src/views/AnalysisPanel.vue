@@ -339,6 +339,7 @@ const newAlphaId = ref("");
 let listLoadVersion = 0;
 let refreshVersion = 0;
 let disposed = false;
+let importDialogOpen = false;
 const pendingAdds = new Map();
 const pendingPnls = new Map();
 
@@ -1551,31 +1552,39 @@ async function importAlphaIds(ids, version) {
   }
 }
 
-function importSelection() {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.json';
-  input.onchange = async (event) => {
-    const file = event.target.files[0];
-    if (!file || disposed) return;
-    const version = startListLoad();
-    try {
-      const ids = JSON.parse(await file.text());
-      if (version !== listLoadVersion) return;
-      if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) {
-        message.error('导入文件格式错误');
-        return;
-      }
-      await importAlphaIds(ids, version);
-    } catch (error) {
-      if (version !== listLoadVersion) return;
-      console.error("导入失败:", error);
-      message.error('导入文件解析失败或过程中出错');
-    } finally {
-      if (version === listLoadVersion) searchLoading.value = false;
+async function importSelection() {
+  if (importDialogOpen || disposed) return;
+  importDialogOpen = true;
+  let text;
+  try {
+    text = await invoke('open_json_file');
+  } catch (error) {
+    console.error('打开文件失败:', error);
+    if (!disposed) message.error('打开文件失败');
+    return;
+  } finally {
+    importDialogOpen = false;
+  }
+  if (text == null || disposed) return;
+  await importJsonText(text);
+}
+
+async function importJsonText(text) {
+  const version = startListLoad();
+  try {
+    const ids = JSON.parse(text);
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) {
+      message.error('导入文件格式错误');
+      return;
     }
-  };
-  input.click();
+    await importAlphaIds(ids, version);
+  } catch (error) {
+    if (version !== listLoadVersion) return;
+    console.error("导入失败:", error);
+    message.error('导入文件解析失败或过程中出错');
+  } finally {
+    if (version === listLoadVersion) searchLoading.value = false;
+  }
 }
 
 async function loadPNL(id) {
