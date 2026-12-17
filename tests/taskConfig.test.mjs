@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { reactive, nextTick } from 'vue';
 import { parse, compileScript } from '@vue/compiler-sfc';
 import {
-  PRIORITY_TEMPLATES, DEFAULT_PRIORITY_TEMPLATES, DEFAULT_PRIORITY_ROUNDS, PRIORITY_CONFIG_HINT, priorityDefaultConfig,
+  PRIORITY_TEMPLATES, DEFAULT_PRIORITY_TEMPLATES, DEFAULT_PRIORITY_ROUNDS, DEFAULT_PRIORITY_FILTER_PARAMS,
+  PRIORITY_CONFIG_HINT, priorityDefaultConfig,
   resolveTaskConfig, parseTaskConfig, validatePriorityConfig, priorityTaskPayload,
 } from '../src/utils/taskConfig.js';
 
@@ -51,7 +52,23 @@ test('new priority defaults to pipeline auto with per-root stage budget 3x60 and
   assert.match(PRIORITY_CONFIG_HINT, /sign_flip 仅用于旧版模式/);
   assert.match(PRIORITY_CONFIG_HINT, /max_variants_per_alpha 默认 40/);
   assert.match(PRIORITY_CONFIG_HINT, /num_variants.*6.*max_attempts.*60/);
+  assert.deepEqual(config.filter_params, DEFAULT_PRIORITY_FILTER_PARAMS);
+  assert.deepEqual(config.filter_params.positive_only_regions, ['CHN']);
+  assert.equal(config.filter_params.check_is_metrics, true);
+  assert.equal(config.filter_params.min_positions, 50);
   assert.deepEqual(validatePriorityConfig(config), config);
+  // Reject invalid filter_params values
+  for (const bad of [
+    { filter_params: [] },
+    { filter_params: { positive_only_regions: null } },
+    { filter_params: { positive_only_regions: 'CHN' } },
+    { filter_params: { positive_only_regions: [''] } },
+    { filter_params: { check_is_metrics: 'true' } },
+    { filter_params: { min_positions: -1 } },
+    { filter_params: { max_turnover: 0 } },
+  ]) {
+    assert.throws(() => validatePriorityConfig(bad));
+  }
 });
 
 test('unconfigured legacy sign_flip is never expanded; named pipeline opts in', () => {
