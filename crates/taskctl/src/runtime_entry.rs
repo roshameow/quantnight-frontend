@@ -31,6 +31,10 @@ pub fn run(input:&[String])->Option<i32>{
         }
         let selection=RuntimeSelection::from_binding(&binding)?;
         if stopped_observation {return Ok(serde_json::json!({"schemaVersion":1,"command":command,"ok":true,"observation":identity::stopped_observation(&selection)?}));}
+        // launchd starts the host with a minimal PATH. Adopt the login-shell
+        // PATH before any thread exists so host-owned children can find `uv`.
+        #[cfg(unix)]
+        if command=="runtime-host"{let added=quantnight_task_core::config::extend_path_from_login_shell();if !added.is_empty(){eprintln!("taskctl runtime-host: PATH extended from login shell: {:?}",added);}}
         let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|_|"runtime initialization failed")?;
         runtime.block_on(async{
             if command=="runtime-host"{

@@ -96,4 +96,6 @@ graph TD
 
 - **执行路径**：界面按钮 → Tauri 参数/回执/事件适配 → 与 CLI 共用的 Unix client → headless host 唯一 dispatcher → 原 `task-core` 锁/CAS → 原脚本或专业 Python 执行模块（本机与 SSH 执行规则不变；WebView `invoke` 不等同外部 CLI IPC）。
 - **超时与配额边界**：启动连接 / Hello 握手预算为 10 秒；短读每阶段保留 30 秒、写操作保留 8 秒、`generate` 保留 900 秒，不设全命令 30 秒总 deadline 或完整导出数量上限。
+- **子进程 PATH**：从 Finder / Dock 或 launchd 启动的 GUI 与 `taskctl runtime-host` 只继承最小 PATH（`/usr/bin:/bin:/usr/sbin:/sbin`），找不到 `~/.local/bin/uv`。两者在启动时、其他线程创建前各调用一次 `task-core` 的 `config::extend_path_from_login_shell()`：执行 `$SHELL -l -c` 读取登录 shell 的 PATH（5 秒超时），把缺少的目录追加到末尾，原有顺序不变；读取失败时改为追加本机存在的 `~/.local/bin`、`~/.cargo/bin`、`/opt/homebrew/bin`、`/usr/local/bin`。因此 `config.toml` 中脚本命令保持 `command = "uv"`，不写绝对路径。任务操作的子进程使用**调用方**捕获的 PATH（`OperationalEnvironment`），所以从 launchd 任务直接调用 `taskctl` 时，调用方自身的 PATH 也必须包含 `uv`。
+- **非任务脚本失败提示**：Alpha 列表“计算相关性”失败时以 `message.error` 显示后端原因；部分 alpha 未算出结果（如 `alpha_pnls` 尚未入库）时以 `message.warning` 列出数量与示例 ID，不再只写 console。
 - **协议与生命周期真源**：跨端协议与数据结构以 `crates/task-core` 公共源码为准，不在文档中复制第二套 schema；后端详细任务控制生命周期由兼容后端仓库的 `docs/task_control_lifecycle.md` 单点维护。

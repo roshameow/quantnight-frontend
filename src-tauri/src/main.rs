@@ -31,6 +31,16 @@ fn main() {
     if args.next().as_deref() == Some(std::ffi::OsStr::new("taskctl")) {
         std::process::exit(quantnight_taskctl::run_os_with_admission(args, dev_identity::admit_cli));
     }
+    // Finder/Dock launches inherit launchd's minimal PATH (no ~/.local/bin, so
+    // no `uv`). Adopt the login-shell PATH once, before any thread starts; task
+    // operations forward this PATH to their children.
+    #[cfg(unix)]
+    {
+        let added = crate::config::extend_path_from_login_shell();
+        if !added.is_empty() {
+            eprintln!("PATH extended from login shell: {:?}", added);
+        }
+    }
     if let Err(error) = dev_identity::initialize_gui() {
         eprintln!("dev GUI admission failed: {error}. Fix the cause and rerun `npm run tauri dev`.");
         std::process::exit(1);

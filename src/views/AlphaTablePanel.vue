@@ -363,8 +363,27 @@ async function calculateCorr() {
       return updated;
     };
     data.value = data.value.map(updateRowCorr);
+    const missing = idsOnPage.filter((id) => {
+      const corr = result[id];
+      const empty = (v) => v == null || v === "None";
+      return !corr || (empty(corr.ppac_correlation) && empty(corr.os_correlation));
+    });
+    if (missing.length > 0) {
+      const sample = missing.slice(0, 5).join(", ");
+      message.warning(
+        `${missing.length} 个 alpha 未算出相关性（常见原因：PnL 尚未入库）：${sample}${missing.length > 5 ? " 等" : ""}`,
+        { duration: 8000, closable: true },
+      );
+    }
   } catch (e) {
-    if (isCurrent()) console.error("计算 corr 失败", e);
+    if (isCurrent()) {
+      console.error("计算 corr 失败", e);
+      const text = String(e?.message ?? e);
+      message.error(`计算相关性失败：${text.length > 500 ? `${text.slice(0, 500)}…` : text}`, {
+        duration: 10000,
+        closable: true,
+      });
+    }
   } finally {
     if (isPanelMounted && generation === listLoader.getGeneration()) corrLoading.value = false;
   }

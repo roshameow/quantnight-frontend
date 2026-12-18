@@ -434,6 +434,82 @@ async fn run_process_typed(
     Err(error)
 }
 
+/// GUI apps started from Finder/Dock inherit launchd's minimal PATH
+/// (`/usr/bin:/bin:...`), which misses user tool directories such as
+/// ~/.local/bin (uv). Append the directories from the user's login-shell PATH
+/// that the current PATH lacks, so every child (Python scripts, task
+/// operations, bash scripts) sees the same tools as a terminal launch.
+///
+/// Call once at process startup (GUI, runtime host), before any other thread
+/// exists. Failures leave
+/// PATH unchanged. Returns the directories that were added.
+#[cfg(unix)]
+pub fn extend_path_from_login_shell() -> Vec<PathBuf> {
+    // If the login shell cannot be read (slow/broken profile), fall back to
+    // the usual per-user tool directories that exist on this machine.
+    let extra = login_shell_path(Duration::from_secs(5)).unwrap_or_else(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let candidates = home.iter()
+            .flat_map(|h| [h.join(".local/bin"), h.join(".cargo/bin")])
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+            .filter(|dir| dir.is_dir());
+        std::env::join_paths(candidates).unwrap_or_default()
+    });
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let (merged, added) = merge_path(&current, &extra);
+    if !added.is_empty() {
+        if let Ok(joined) = std::env::join_paths(merged) {
+            std::env::set_var("PATH", joined);
+        }
+    }
+    added
+}
+
+#[cfg(unix)]
+fn merge_path(current: &std::ffi::OsStr, extra: &std::ffi::OsStr) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut merged: Vec<PathBuf> = std::env::split_paths(current).collect();
+    let mut added = Vec::new();
+    for dir in std::env::split_paths(extra) {
+        if !dir.as_os_str().is_empty() && !merged.contains(&dir) {
+            merged.push(dir.clone());
+            added.push(dir);
+        }
+    }
+    (merged, added)
+}
+
+#[cfg(unix)]
+fn login_shell_path(budget: Duration) -> Option<std::ffi::OsString> {
+    use std::io::Read;
+    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/zsh".into());
+    // A marker separates PATH from anything profile scripts print.
+    let mut child = std::process::Command::new(shell)
+        .args(["-l", "-c", "printf '\\n__QN_PATH__%s\\n' \"$PATH\""])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline =>
+                std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut text = String::new();
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    let path = text.lines().find_map(|line| line.strip_prefix("__QN_PATH__"))?;
+    (!path.is_empty()).then(|| path.into())
+}
+
 pub async fn run_python_command(
     config: &AppConfig,
     script_key: &str,
@@ -480,7 +556,16 @@ pub async fn run_python_command(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("启动 Python 进程失败：{}", e))?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!(
+                    "启动 Python 进程失败：找不到命令 `{}`（不在当前 PATH 中），或工作目录 {} 不存在",
+                    command, config.env.working_dir
+                )
+            } else {
+                format!("启动 Python 进程失败：{}", e)
+            }
+        })?;
 
     let stdout = child
         .stdout
@@ -712,4 +797,26 @@ mod bash_runner_tests {
         let(out,_)=run_process_observed(command,Duration::from_secs(3),true,None).await.unwrap();assert_eq!(out,"unset|verified-backend");
     }
 
+}
+
+#[cfg(all(test, unix))]
+mod login_path_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn merge_appends_only_missing_directories_in_order() {
+        let (merged, added) = merge_path(OsStr::new("/usr/bin:/bin"),
+            OsStr::new("/home/u/.local/bin:/usr/bin::/opt/homebrew/bin"));
+        assert_eq!(merged, ["/usr/bin", "/bin", "/home/u/.local/bin", "/opt/homebrew/bin"]
+            .map(PathBuf::from));
+        assert_eq!(added, ["/home/u/.local/bin", "/opt/homebrew/bin"].map(PathBuf::from));
+    }
+
+    #[test]
+    #[ignore = "manual: reads the real login shell; uv must be on the login PATH"]
+    fn login_shell_path_contains_uv() {
+        let path = login_shell_path(Duration::from_secs(5)).expect("login shell PATH");
+        assert!(std::env::split_paths(&path).any(|dir| dir.join("uv").is_file()));
+    }
 }
